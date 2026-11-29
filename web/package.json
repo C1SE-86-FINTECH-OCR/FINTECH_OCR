@@ -4,10 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test",
+    "test:mobile": "node tests/mobileResponsive.browser.mjs",
+    "test:mobile:pdf": "node tests/mobileResponsive.browser.mjs --pdf-only"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.7.0",

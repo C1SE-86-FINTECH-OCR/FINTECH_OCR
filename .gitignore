@@ -274,3 +274,8 @@ test_uploads/
 
 # Generated frontend coverage
 /web/coverage/
+
+# Private Named Tunnel configuration (example remains versioned)
+/cloudflare.mobile.yml
+/backend/mobile-gateway.log*
+!/.env.mobile.example

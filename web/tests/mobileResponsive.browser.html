@@ -1,0 +1,83 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module">
+// Isolated UI fixture. Every API request is mocked; no real credentials, writes or AI calls.
+const params=new URLSearchParams(location.search),role=params.get('role')||'employee',route=params.get('route')||'/';
+const pdfFixture=route.includes('?pdf=1');
+document.documentElement.dataset.theme=params.get('theme')||'light';
+window.mobileErrors=[];window.addEventListener('error',e=>window.mobileErrors.push(e.message));window.addEventListener('unhandledrejection',e=>window.mobileErrors.push(String(e.reason)));
+localStorage.clear();if(route!=='/login')localStorage.setItem('fintech_token','isolated-browser-fixture');
+const user={id:3,role,full_name:'Nhân sự kiểm thử giao diện',email:'fixture@example.invalid',status:'active',team:'Nhóm kiểm thử',avatar_url:null};
+const invoice={id:1,file_id:1,invoice_number:'UI-FIXTURE',seller_name:'Doanh nghiệp kiểm thử giao diện nhiều dòng',buyer_name:'Bên mua kiểm thử',seller_tax_code:null,buyer_tax_code:null,invoice_date:'2026-01-01',total_amount:'20000000.01',vat_amount:'100000',subtotal:'19900000.01',currency:'VND',approval_status:'pending',validation_status:'needs_review',lookup_status:'not_checked',document_type:'einvoice',source_type:'xml',file_type:'xml',original_filename:'fixture.xml',uploaded_by:3,uploaded_by_name:user.full_name,history:[],warnings:[],items:[{id:1,description:'Tên mặt hàng kiểm thử dài để đối chiếu bố cục trên điện thoại',quantity:'4',unit:'cái',unit_price:'50000',amount:'200000'}],ocr:{confidence:{status:'needs_review',score:null}}};
+if(pdfFixture)Object.assign(invoice,{filename:'fixture.pdf',file_type:'pdf',source_type:'pdf'});
+function pdfBytes(){
+ const stream='BT /F1 18 Tf 40 740 Td (Isolated mobile PDF fixture) Tj ET\n';
+ const page='<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>';
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>',page,`<< /Length ${stream.length} >>\nstream\n${stream}endstream`,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',page];
+ let output='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(output.length);output+=`${i+1} 0 obj\n${objects[i]}\nendobj\n`}
+ const xref=output.length;output+=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`+offsets.slice(1).map(n=>String(n).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+ return new TextEncoder().encode(output);
+}
+const resourceFetch=window.fetch.bind(window);
+window.fetch=async(input,options={})=>{
+ const url=new URL(String(input),location.origin);let data=[];
+ if(!url.pathname.startsWith('/api/v1/'))return resourceFetch(input,options);
+ const p=url.pathname.replace(/^\/api\/v1/,'');
+ if(p==='/auth/me'||p==='/profile')data=user;
+ else if(p==='/dashboard/summary')data={total_invoices:1,approved:0,pending:1,rejected:0,total_amount:'20000000.01',monthly_totals:[]};
+ else if(p==='/invoices')data=[invoice];
+ else if(p==='/profile/invoices')data={items:[invoice],total:1,limit:12,offset:0};
+ else if(p==='/invoices/unsubmitted-count')data={count:0};
+ else if(p==='/invoices/1')data=invoice;
+ else if(p==='/invoices/1/file')return pdfFixture?new Response(pdfBytes(),{headers:{'Content-Type':'application/pdf'}}):new Response('<Invoice><Total>0</Total></Invoice>',{headers:{'Content-Type':'application/xml'}});
+ else if(p==='/messages')data={messages:[],peers:[],invoice:null};
+ else if(p==='/notifications/unread-count')data={count:0};
+ else if(p==='/travel/summary')data={issued:'20000000.01',received:'20000000.01',accepted:'500000',refund_paid:'0',supplement_paid:'0',unsettled_advance:'19500000.01',open_cases:1,closed_cases:0,cases:[]};
+ else if(p==='/finance/analysis')data={scope:role==='employee'?'own':'all',filters:{group:'month'},rows:[{label:'2026-01',currency:'VND',approved:'20000000.01',pending:'500000',vat:'100000',count:1,missing_amounts:0,missing_vat:0}],budgets:[]};
+ else if(p==='/reports/invoices')data={items:[invoice],rows:[invoice],total:1};
+ else if(p==='/ranking/years')data=[2026];
+ else if(p==='/users')data=[user];
+ else if(p==='/approval-sla/summary')data={invoices:{},counts:{in_time:0,due_soon:0,overdue:0,approved:0,rejected:0,unknown:0},policies:[]};
+ return new Response(JSON.stringify(data),{status:200,headers:{'Content-Type':'application/json'}});
+};
+const ResourceXHR=window.XMLHttpRequest;
+window.XMLHttpRequest=class extends ResourceXHR{open(method,url,...args){if(new URL(String(url),location.origin).pathname.startsWith('/api/v1/'))throw new Error('Browser fixture never uploads to a real API');return super.open(method,url,...args)}};
+const React=await import('react'),{createRoot}=await import('react-dom/client'),{MemoryRouter}=await import('react-router-dom');
+await import('/src/styles.css');await import('/src/mobile.css');
+const root=createRoot(document.getElementById('root'));
+if(route==='/tax-fixture'){
+ const {default:Card}=await import('/src/TaxVerificationCard.jsx');
+ root.render(React.createElement(Card,{result:{status:'found',tax_code:'public-fixture',registered_name:invoice.seller_name,registered_address:'Địa chỉ kiểm thử bố cục',tax_department:'Cơ quan thuế kiểm thử giao diện',operating_status:'Fixture only',source:'Isolated UI fixture',comparison_status:'partial_match',document_kind:'invoice',comparisons:[{field:'name',invoice_value:invoice.seller_name,registry_value:invoice.seller_name,status:'partial_match'}]}}));
+}else{
+ const {default:App}=await import('/src/App.jsx');root.render(React.createElement(MemoryRouter,{initialEntries:[route]},React.createElement(App)));
+}
+window.mobileProbe=()=>{
+ const width=innerWidth,overflow=document.documentElement.scrollWidth>width+2;
+ const offenders=overflow?[...document.querySelectorAll('#root *')].filter(e=>{const r=e.getBoundingClientRect();if(r.right<=width+2||r.width===0||getComputedStyle(e).position==='fixed')return false;let p=e.parentElement;while(p&&p!==document.body){if(['auto','scroll'].includes(getComputedStyle(p).overflowX))return false;p=p.parentElement}return true}).slice(0,8).map(e=>({tag:e.tagName,classes:String(e.className).slice(0,80),right:Math.round(e.getBoundingClientRect().right)})):[];
+ return {role,route,theme:document.documentElement.dataset.theme,width,overflow,offenders,errors:window.mobileErrors,rendered:!!document.querySelector('.app-shell,.login-wrap,.tax-card')&&(!pdfFixture||!!document.querySelector('.invoice-pdf-scroll[aria-busy="false"] canvas')),camera:document.querySelector('input[capture="environment"]')!==null};
+};
+window.mobileInteractions=async()=>{
+ const pause=()=>new Promise(r=>setTimeout(r,240)),result={};
+ if(route==='/'&&innerWidth<=1024){
+  const button=document.querySelector('.menu-btn');button.click();await pause();
+  result.menuOpen=button.getAttribute('aria-expanded')==='true'&&document.querySelector('.sidebar').getBoundingClientRect().left>=-1&&document.body.style.overflow==='hidden';
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();
+  result.menuClose=button.getAttribute('aria-expanded')==='false'&&document.querySelector('.sidebar').inert;
+  const search=document.querySelector('.mobile-search-toggle');search.click();await pause();
+  result.searchAvailable=getComputedStyle(document.querySelector('.quick-search-field')).display!=='none';
+  document.querySelector('.quick-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();
+  result.searchClosed=search.getAttribute('aria-expanded')==='false';
+ }
+ if(route==='/upload'){
+  const input=document.querySelector('input[capture="environment"]'),data=new DataTransfer();
+  data.items.add(new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5AAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0))],'camera-fixture.png',{type:'image/png'}));
+  input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));await pause();
+  result.cameraFileQueued=!!document.querySelector('.upload-queue-item')&&!!document.querySelector('.mobile-file-preview')&&document.querySelector('.queue-status-line').textContent.includes('Sẵn sàng');
+ }
+ if(pdfFixture){
+  document.querySelector('button[aria-label="Trang PDF tiếp theo"]').click();await pause();
+  result.pdfNextPage=document.querySelector('input[aria-label="Số trang PDF"]').value==='2';
+  document.querySelector('button[aria-label="Trang PDF trước"]').click();await pause();
+  result.pdfPreviousPage=document.querySelector('input[aria-label="Số trang PDF"]').value==='1';
+ }
+ return result;
+};
+</script></body></html>
