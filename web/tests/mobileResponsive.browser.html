@@ -61,10 +61,17 @@ window.mobileInteractions=async()=>{
   result.menuOpen=button.getAttribute('aria-expanded')==='true'&&document.querySelector('.sidebar').getBoundingClientRect().left>=-1&&document.body.style.overflow==='hidden';
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();
   result.menuClose=button.getAttribute('aria-expanded')==='false'&&document.querySelector('.sidebar').inert;
-  const search=document.querySelector('.mobile-search-toggle');search.click();await pause();
-  result.searchAvailable=getComputedStyle(document.querySelector('.quick-search-field')).display!=='none';
+  const search=document.querySelector('.mobile-search-toggle');
+  const field=document.querySelector('.quick-search-field');
+  const topbar=document.querySelector('.topbar').getBoundingClientRect();
+  const toggle=search.getBoundingClientRect();
+  result.searchInitiallyCollapsed=getComputedStyle(field).display==='none';
+  result.searchToggleInsideTopbar=toggle.height>0&&toggle.top>=topbar.top&&toggle.bottom<=topbar.bottom;
+  search.click();await pause();
+  const fieldBounds=field.getBoundingClientRect();
+  result.searchAvailable=fieldBounds.height>0&&fieldBounds.top>=topbar.bottom&&fieldBounds.left>=0&&fieldBounds.right<=innerWidth;
   document.querySelector('.quick-search input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();
-  result.searchClosed=search.getAttribute('aria-expanded')==='false';
+  result.searchClosed=search.getAttribute('aria-expanded')==='false'&&getComputedStyle(field).display==='none';
  }
  if(route==='/upload'){
   const input=document.querySelector('input[capture="environment"]'),data=new DataTransfer();
