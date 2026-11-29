@@ -22,10 +22,37 @@
   .topbar{height:64px;padding:0 12px;background:var(--mobile-surface);border-bottom:1px solid var(--mobile-line);gap:8px;position:relative;z-index:30}
   .topbar .top-right{margin-left:auto;min-width:0;gap:6px}
   .today,.userchip-name,.userchip>svg,.topsearch{display:none}
-  .top-right>.quick-search{display:block;width:auto;min-width:0;position:static}
+  .top-right>.quick-search{display:flex;width:auto;min-width:0;position:static}
   .mobile-search-toggle{display:flex}
-  .quick-search.mobile-expanded .quick-search-field{display:flex;position:fixed;top:72px;left:12px;right:12px;width:auto;max-width:none;height:46px;z-index:80;background:var(--mobile-surface);border:1px solid var(--mobile-line);color:var(--mobile-text);box-shadow:0 6px 20px #0002}
-  .quick-search.mobile-expanded .quick-search-panel{position:fixed;top:124px;left:12px;right:12px;width:auto;max-width:none;max-height:calc(100dvh - 145px);overflow:auto;z-index:80;background:var(--mobile-surface);color:var(--mobile-text)}
+  .topbar .quick-search-field,.topbar .quick-search-panel{display:none}
+  .topbar .mobile-expanded .quick-search-field,
+  .topbar .mobile-expanded .quick-search-panel{
+    position:absolute;
+    left:12px;
+    right:12px;
+    width:auto;
+    max-width:none;
+    background:var(--mobile-surface);
+    color:var(--mobile-text);
+  }
+  .topbar .mobile-expanded .quick-search-field{
+    display:flex;
+    top:calc(100% + 8px);
+    height:46px;
+    box-sizing:border-box;
+    border:1px solid var(--mobile-line);
+    box-shadow:0 6px 20px #0002;
+  }
+  .topbar .mobile-expanded .quick-search-field input{
+    min-height:0;
+    height:100%;
+    background:transparent;
+  }
+  .topbar .mobile-expanded .quick-search-panel{
+    display:block;
+    top:calc(100% + 60px);
+    max-height:calc(100dvh - 145px);
+  }
   .topbar .iconbtn{width:42px;height:42px;flex-shrink:0}
   .pagehead{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;margin:8px 0 20px}
   .pagehead h1{font-size:clamp(23px,4.2vw,29px);line-height:1.25;letter-spacing:-.025em}
