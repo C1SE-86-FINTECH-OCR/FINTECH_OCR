@@ -23,6 +23,26 @@ _FINAL_SUMMARY = re.compile(
 _PAGE_NUMBER = re.compile(r'^\s*(?:trang|page)\s+\d+\s*(?:(?:/|of|tren)\s*\d+)?\s*$', re.I)
 
 
+def _bounded_text(text, stage):
+    """Apply the existing batch bound without requiring an experimental parser."""
+    if len(text) < BATCH_CHARACTERS:
+        return text
+    retained = text[:max(0, text.rfind('\n', 0, BATCH_CHARACTERS + 1))]
+    parser._coverage_finding('OCR_TEXT_LIMIT_REACHED',
+        'Văn bản trang vượt giới hạn; giữ các dòng hoàn chỉnh và yêu cầu đối chiếu phần chưa đọc.',
+        stage=stage, text_limit=BATCH_CHARACTERS, recognized_characters=len(text),
+        retained_characters=len(retained))
+    return retained
+
+
+def _has_item_header(line):
+    identify = getattr(parser, '_is_unstructured_item_header', None)
+    if identify:
+        return bool(identify(line))
+    cells = parser._ocr_table_cells(line)
+    return bool(cells and parser._line_item_header(cells))
+
+
 def _item_words(words):
     # Filter only parser input; retain the unmodified OCR boxes as evidence.
     retained = []
@@ -177,10 +197,10 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                         prepared = parser._prepare_image(image)
                     del pixmap
                     record['size'] = [prepared.width, prepared.height]
-                    text = parser._ocr_image(prepared, prepared=True)
+                    text = parser._ocr_image(prepared)
                     record['source'] = 'pdf-ocr'
                     used_ocr = True
-                text = parser._bounded_ocr_text(text, f'pdf_page_{index + 1}')
+                text = _bounded_text(text, f'pdf_page_{index + 1}')
                 remaining = MAX_DOCUMENT_CHARACTERS - characters - (3 if pages else 0)
                 if len(text) > remaining:
                     text = text[:max(0, text.rfind('\n', 0, max(0, remaining) + 1))]
@@ -203,8 +223,12 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                         elif record['source'] == 'pdf-text':
                             boxes = [tuple(word[:5]) for word in page.get_text('words', sort=True)]
                             table_words = _item_words(boxes)
-                            page_items = (parser._extract_spatial_table_items(table_words)
-                                          or parser._extract_staggered_table_items(table_words))
+                            for name in ('_extract_spatial_table_items', '_extract_staggered_table_items'):
+                                reader = getattr(parser, name, None)
+                                if reader:
+                                    page_items = reader(table_words)
+                                    if page_items:
+                                        break
                         else:
                             if prepared is None:
                                 if page.rect.width * page.rect.height * 4 > 30_000_000:
@@ -216,7 +240,9 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                                 record['size'] = [prepared.width, prepared.height]
                             observed = {}
                             try:
-                                page_items = parser._image_spatial_items(prepared, observed, _item_words)
+                                reader = getattr(parser, '_image_spatial_items', None)
+                                if reader:
+                                    page_items = reader(prepared, observed, _item_words)
                             finally:
                                 boxes = observed.get('words', [])
                     except (ValueError, RuntimeError, OSError, parser.pytesseract.TesseractError) as exc:
@@ -227,8 +253,10 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                     if not page_items:
                         page_items = parser._extract_ocr_line_items(_item_text(text))
                     if not page_items:
-                        page_items = parser.descriptive_adjustment_items(text)
-                    if not page_items and any(parser._is_unstructured_item_header(line) for line in text.splitlines()):
+                        reader = getattr(parser, 'descriptive_adjustment_items', None)
+                        if reader:
+                            page_items = reader(text)
+                    if not page_items and any(_has_item_header(line) for line in text.splitlines()):
                         record['status'] = 'partial'
                         note('PAGE_TABLE_ROWS_UNRESOLVED',
                              f'Trang {index + 1} có tiêu đề bảng nhưng chưa đọc được dòng hàng; không ghép dữ liệu từ trang khác.',

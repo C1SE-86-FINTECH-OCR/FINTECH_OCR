@@ -1,5 +1,77 @@
 # FINTECH OCR
 
+## Task 3 — Mobile Web Access (không cần Expo Go)
+
+Chạy `npm run mobile:qr` tại thư mục gốc. Hostname HTTPS được ngrok Free cấp sẵn
+phục vụ bản build Website và `/api/v1` qua Gateway loopback, cùng origin.
+Không trỏ tunnel trực tiếp tới Backend, Vite hoặc PostgreSQL.
+
+### Cấu hình một lần bởi quản trị viên
+
+1. Đăng ký Free tại https://dashboard.ngrok.com/signup, không bật gói trả phí.
+2. Cài CLI chính thức theo https://ngrok.com/download/windows; nếu có WinGet:
+   `winget install ngrok -s msstore`. Launcher cũng tự tìm executable trong
+   `backend/.venv/Scripts`, hoặc dùng đường dẫn riêng ở `MOBILE_NGROK`.
+3. Theo **Your Authtoken / Connect** trong dashboard, chạy
+   `ngrok config add-authtoken <token>` tại máy. Không gửi token vào Chat/Git.
+   Giữ cấu hình người dùng của ngrok ngoài repository.
+4. Sao chép `.env.mobile.example` thành `.env.mobile` (Git bỏ qua).
+   Điền `MOBILE_PUBLIC_URL` bằng đúng HTTPS dev domain được tài khoản Free cấp,
+   không dùng tên miền tùy chọn có tính phí.
+5. Đặt `MOBILE_ACCESS_PASSWORD` là mật khẩu ngẫu nhiên ít nhất 24 ký tự,
+   khác mật khẩu FINTECH; chỉ chia sẻ riêng với người được phép truy cập.
+   Không sửa `.env` Backend/Frontend.
+
+```powershell
+npm run mobile:qr -- --check-local
+npm run mobile:qr
+```
+
+Launcher kiểm tra PostgreSQL/schema chỉ đọc, build với `/api/v1` tương đối,
+tái sử dụng Backend hiện có hoặc khởi động tại loopback 8000. Gateway chỉ nghe
+127.0.0.1:8787. Chỉ phát QR sau khi HTTPS yêu cầu xác thực truy cập và API từ chối
+khách chưa xác thực. Không chạy migration hoặc bỏ qua giới hạn Local Preview.
+
+Trên điện thoại, tắt Wi-Fi, dùng 4G/5G, quét QR bằng camera mặc định. Chọn
+**Visit Site** nếu ngrok Free hiển thị cảnh báo, nhập mật khẩu Mobile rồi đăng nhập
+FINTECH bằng tài khoản hiện có. Không cần Expo Go hoặc cài ứng dụng.
+Gateway dùng cookie Secure/HttpOnly/SameSite. Mặc định phiên kéo dài một giờ;
+chọn “Ghi nhớ thiết bị này trong 7 ngày” trên thiết bị riêng để giảm nhập lại.
+Phiên còn hiệu lực sau khi khởi động lại launcher với cùng mật khẩu và hostname.
+Đổi MOBILE_ACCESS_PASSWORD sẽ thu hồi mọi phiên Mobile đã cấp; không đưa mật khẩu
+hoặc token vào QR. Chế độ riêng tư/xóa cookie có thể làm mất ghi nhớ.
+Lớp này độc lập JWT/phân quyền FINTECH; không dùng HTTP Basic vì
+xung đột header Bearer của API. Giới hạn toàn Gateway là 5 lần nhập/phút.
+Khi hết phiên, mở `/__mobile/login` để xác thực lại.
+Ngrok Free vẫn có trang Visit Site cho lần mở đầu bằng trình duyệt; sau khi chấp
+nhận, ngrok ghi nhớ lựa chọn trong 7 ngày bằng cookie. QR mở URL thông thường
+không thể thêm header `ngrok-skip-browser-warning`; Gateway không thể bỏ qua
+cảnh báo ở phía ngrok cho lần mở đầu đó. Không nhúng bí mật vào QR để né xác thực.
+
+Ctrl+C chỉ dừng tiến trình do launcher đó tạo ra; giữ Backend có sẵn.
+Request inspection của ngrok được tắt; launcher không log nội dung API.
+Ngrok vẫn là bên trung chuyển HTTPS: chỉ dùng tài liệu thử được phép khi kiểm tra
+Internet. Free có giới hạn băng thông/số request, không phải dịch vụ vô hạn.
+
+### Kiểm thử hồi quy cục bộ
+
+```powershell
+cd backend
+.venv/Scripts/python.exe -m pytest tests/test_mobile_gateway.py
+cd ../web
+npm test
+npm run test:mobile
+npm run test:mobile:pdf
+npm run build
+```
+
+Fixture kiểm tra SSE, cookie truy cập, JWT, upload, responsive và PDF.js.
+Không coi fixture là bằng chứng camera vật lý hoặc kết nối 4G/5G. Chỉ nghiệm thu
+sau khi điện thoại thật mở HTTPS, đăng nhập và thao tác thành công qua mạng di động.
+
+Tài liệu chính thức: [cấu hình CLI](https://ngrok.com/docs/gateway/endpoints/agent-cli-quickstart),
+[giới hạn Free](https://ngrok.com/docs/pricing-limits/free-plan-limits).
+
 **Internal Expense Invoice Digitization and Extraction System**
 
 Capstone Project 1 (CMU-SE 450) · Team **C1SE.86** · International School, Duy Tan University

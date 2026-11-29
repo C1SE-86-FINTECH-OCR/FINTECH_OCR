@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import MobileCapture,{LocalImagePreview} from './MobileCapture.jsx';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle, ArrowRight, CheckCircle2, CircleHelp, CloudUpload, FileText, LoaderCircle,
@@ -141,6 +142,7 @@ function UploadQueueItem({ item, onRetry, onReview }) {
       <div className="queue-file-heading">
         <strong title={item.file.name}>{item.file.name}</strong>
         <small>{formatBytes(item.file.size)}</small>
+        {!fileIssue && <LocalImagePreview file={item.file}/>}
       </div>
       <div className="queue-status-line" role="status">
         {active && <LoaderCircle size={13} className="queue-spinner" aria-hidden="true"/>}
@@ -360,6 +362,7 @@ export default function UploadPage() {
           <span id="upload-file-formats">PDF, JPG, PNG, XML · Tối đa 20 MB/tệp</span>
         </button>
         <input ref={fileInput} type="file" accept=".pdf,.jpg,.jpeg,.png,.xml" multiple tabIndex={-1} className="visually-hidden-file" aria-label="Chọn hóa đơn" onChange={event => { addFiles(event.target.files); event.target.value = ''; }}/>
+        <MobileCapture onFiles={addFiles} disabled={uploading}/>
         {queue.some(item => item.status === 'queued') && <div className="upload-submit-row"><span>{readyCount} tệp đã chọn</span><button type="button" className="btn btn-primary" disabled={uploading} onClick={uploadSelected}>{uploading ? 'Đang tải lên…' : 'Tải hóa đơn lên'}<ArrowRight size={16}/></button></div>}
       </section>
 

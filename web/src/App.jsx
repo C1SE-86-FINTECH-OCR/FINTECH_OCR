@@ -1,4 +1,5 @@
 import TravelPage, {TravelDashboardNotice} from './TravelPage.jsx';
+import MobileCapture from './MobileCapture.jsx';
 import {Wallet as TravelWallet} from 'lucide-react';
 import {SLABadge, SLAOverview} from './ApprovalSLA.jsx';
 import ChatToolResult from './ChatToolResult.jsx';
@@ -146,6 +147,19 @@ function initials(name=''){return name.split(/\s+/).filter(Boolean).slice(-2).ma
 function ProfileAvatar({user,className=''}){const[src,setSrc]=useState('');useEffect(()=>{let active=true,objectUrl='';if(!user.avatar_url){setSrc('');return}const version=encodeURIComponent(user.avatar_url);api('/profile/avatar?version='+version,{raw:true,headers:{'Cache-Control':'no-cache'}}).then(r=>r.blob()).then(blob=>{objectUrl=URL.createObjectURL(blob);if(active)setSrc(objectUrl);else URL.revokeObjectURL(objectUrl)}).catch(()=>{if(active)setSrc('')});return()=>{active=false;if(objectUrl)URL.revokeObjectURL(objectUrl)}},[user.avatar_url,user.id]);return <span className={'profile-photo '+className}>{src?<img src={src} alt=""/>:initials(user.full_name)}</span>}
 function Shell({user,onLogout,children}) {
   const [menu,setMenu]=useState(false), n=useNavigate(), loc=useLocation();
+  const [compactNav,setCompactNav]=useState(false);
+  const mobileMenuButton=useRef(null),mobileNav=useRef(null);
+  useEffect(()=>{const media=window.matchMedia('(max-width:1024px)'),update=()=>{setCompactNav(media.matches);if(!media.matches)setMenu(false)};update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update)},[]);
+  useEffect(()=>{
+    if(!menu||!window.matchMedia('(max-width:1024px)').matches)return;
+    const previous=document.body.style.overflow;document.body.style.overflow='hidden';
+    const focusable=()=>Array.from(mobileNav.current?.querySelectorAll('a,button:not(:disabled)')||[]);
+    focusable()[0]?.focus();
+    const close=event=>{if(event.key==='Escape')setMenu(false);if(event.key==='Tab'){const items=focusable(),first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}}};
+    const media=window.matchMedia('(max-width:1024px)'),resize=()=>{if(!media.matches)setMenu(false)};
+    document.addEventListener('keydown',close);media.addEventListener('change',resize);
+    return()=>{document.body.style.overflow=previous;document.removeEventListener('keydown',close);media.removeEventListener('change',resize);mobileMenuButton.current?.focus()};
+  },[menu]);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
   const [bellPopup, setBellPopup] = useState(null);
@@ -264,7 +278,8 @@ function Shell({user,onLogout,children}) {
 
   return <NotificationContext.Provider value={notificationState}>
     <div className={'app-shell '+(menu?'menu-open':'')}>
-      <aside className={'sidebar '+(menu?'open':'')}>
+      <aside ref={mobileNav} id="workspace-navigation" inert={compactNav&&!menu?true:undefined} className={'sidebar '+(menu?'open':'')} aria-label="Điều hướng chính">
+        <button type="button" className="iconbtn mobile-nav-close" aria-label="Đóng menu" onClick={()=>setMenu(false)}><X size={20}/></button>
         <NavLink to="/" aria-label="Trang chủ FINTECH OCR" className="brand"><BrandLogo/></NavLink>
         <span className="role-tag">{roleName(user.role)}</span>
         <nav className="nav">{[...navItems(user.role),['/finance','Tài chính và ngân sách',ChartNoAxesCombined]].map(([to,label,Icon])=><NavLink key={to} to={to} end={to==='/'} className={({isActive})=>'nav-item '+(isActive?'active':'')}>
@@ -274,7 +289,7 @@ function Shell({user,onLogout,children}) {
       </aside>
       <div className="mobile-backdrop" style={{display:menu?'block':'none'}} onClick={()=>setMenu(false)}/>
       <div className="workspace"><div className="topbar">
-        <button className="iconbtn menu-btn" onClick={()=>setMenu(!menu)}><Menu size={22}/></button>
+        <button ref={mobileMenuButton} type="button" className="iconbtn menu-btn" aria-label="Mở menu điều hướng" aria-expanded={menu} aria-controls="workspace-navigation" onClick={()=>setMenu(!menu)}><Menu size={22}/></button>
         <div className="today"><CalendarDays size={16}/>{new Date().toLocaleDateString('vi-VN',{month:'long',day:'numeric',year:'numeric'})}</div>
         <div className="top-right"><QuickInvoiceSearch/>
           <div className="notif-dropdown-container" ref={notifDropdownRef}>
@@ -1297,7 +1312,7 @@ function ChatPage({user}){
   const connectionLabel=!connection?'Đang kiểm tra kết nối Gemini…':connection.connected?`Gemini đã sẵn sàng · ${connection.model}`:connection.state==='not_configured'?'Chưa cấu hình Gemini':'Gemini tạm thời ngoại tuyến (sử dụng chế độ dữ liệu nội bộ)';
 
   return <>
-    <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:20,margin:'12px 0 24px'}}>
+    <div className="chat-page-heading" style={{display:'flex',justifyContent:'space-between',alignItems:'flex-end',gap:20,margin:'12px 0 24px'}}>
       <div>
         <h1 style={{fontSize:27,fontWeight:800,marginBottom:4}}>Trò chuyện với AI</h1>
         <p style={{margin:0,fontSize:13,color:'#777983'}}>Tìm kiếm hóa đơn, phân tích xu hướng hoặc theo dõi chi tiêu của bạn.</p>
@@ -1376,6 +1391,7 @@ function ChatPage({user}){
                         <img src={m.image} alt="Ảnh đính kèm" onClick={()=>window.open(m.image,'_blank')} title="Nhấn để xem ảnh phóng to"/>
                       </div>
                     )}
+                    {m.image&&!m.image.startsWith('data:image/')&&<div className="chat-document-badge"><FileText size={18}/> Chứng từ PDF/XML đính kèm</div>}
                     {m.content&&<div>{m.content}</div>}
                   </div>
                   <div className="chat-avatar-user" title={user?.full_name||'Bạn'}>{userInitials}</div>
@@ -1515,7 +1531,7 @@ function ChatPage({user}){
             {attachedImage&&(
               <div className="chat-img-preview-container">
                 <div className="chat-img-preview-card">
-                  {!attachedImage.startsWith('data:image/') && <span>Document</span>}<img hidden={!attachedImage.startsWith('data:image/')} src={attachedImage} alt="Xem trước ảnh đính kèm"/>
+                  {attachedImage.startsWith('data:image/')?<img src={attachedImage} alt="Xem trước ảnh đính kèm"/>:<span>PDF/XML</span>}
                   <button
                     type="button"
                     className="chat-img-remove-btn"
@@ -1563,13 +1579,15 @@ function ChatPage({user}){
                   type="button"
                   className="chat-attach-btn"
                   onClick={()=>fileInputRef.current?.click()}
-                  title="Đính kèm ảnh từ máy tính"
+                  title="Chọn ảnh, PDF hoặc XML từ thiết bị"
+                  aria-label="Chọn ảnh, PDF hoặc XML từ thiết bị"
                   disabled={sending}
                 >
                   <Plus size={16}/>
                 </button>
+                <MobileCapture disabled={sending} onFiles={files=>handleFileChange({target:{files}})}/>
                 <span style={{fontSize:12,color:'#9ca3af'}}>
-                  {attachedImage?'1 ảnh đính kèm':'Dán ảnh (Ctrl+V) hoặc nhấn + để tải ảnh'}
+                  {attachedImage?'1 tệp đính kèm':'Nhấn + để chọn ảnh/PDF hoặc dùng camera'}
                 </span>
               </div>
 

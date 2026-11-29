@@ -1,0 +1,7 @@
+{
+  "name": "fintech-ocr-workspace",
+  "private": true,
+  "scripts": {
+    "mobile:qr": "node backend/tools/mobile_access.mjs"
+  }
+}
