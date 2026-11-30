@@ -32,3 +32,16 @@ test('Mobile styles are scoped and source keeps both upload/chat camera entry po
   for(const source of ['src/App.jsx','src/UploadPage.jsx'])assert.ok(fs.readFileSync(source,'utf8').includes('<MobileCapture'));
   assert.ok(!css.includes('body{overflow-x:hidden'));
 });
+
+
+test('Health monitor polls only the authorized cached endpoint, aborts and cleans up',()=>{
+ const source=fs.readFileSync('src/SystemHealth.jsx','utf8');
+ assert.ok(source.includes("api('/system/health'"));
+ assert.ok(source.includes('setInterval(refresh,60000)'));
+ assert.ok(source.includes('document.hidden'));
+ assert.ok(source.includes('controller.abort(),5000'));
+ assert.ok(source.includes('clearInterval(timer)'));
+ assert.ok(source.includes('aria-expanded={open}'));
+ assert.ok(!source.includes('/chatbot/status'));
+ assert.ok(fs.readFileSync('src/api.js','utf8').includes('headers:h,signal'));
+});

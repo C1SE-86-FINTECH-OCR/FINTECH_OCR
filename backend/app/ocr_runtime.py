@@ -1,3 +1,4 @@
+from .system_health import observe
 """Opt-in bridge to the frozen V6 experiment; default OCR remains unchanged.
 
 No database, dataset, benchmark runner, profiling hooks, or ground truth reads.
@@ -331,6 +332,7 @@ def _refine_document_semantics(result, metadata, financial, findings, source_for
                          'reason': 'Điều chỉnh thông tin phi tài chính; giữ mô tả và các cột không có dữ liệu ở null. Không áp dụng phép tính tiền/VAT khi chứng từ không cung cấp.'})
 
 
+@observe('ocr')
 def extract_document(data, ext, *, pipeline='current', fallback=True, max_pages=12,
                      legacy_reader=None, development_preview=False, web_approval=None,
                      require_web_consent=False, allow_llm=True):

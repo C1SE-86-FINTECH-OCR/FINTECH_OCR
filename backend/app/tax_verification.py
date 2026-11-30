@@ -1,3 +1,4 @@
+from .system_health import observe, record
 """Business identity lookup; never certifies invoice authenticity."""
 import re
 import time
@@ -44,9 +45,12 @@ def supplementary_business(code):
         data=response.json()
         business=data.get('business') or (data.get('data') or {}).get('business')
         if not isinstance(business,dict) or re.sub(r'[^0-9]','',str(business.get('taxCode',''))) != code:
+            record('tax_casso', 'limited', 'not_confirmed')
             return None
+        record('tax_casso', 'healthy', 'recent_operation_succeeded')
         return business
     except (httpx.HTTPError,ValueError,TypeError,AttributeError):
+        record('tax_casso', 'error', 'recent_operation_failed')
         return None
 
 def normalize_name(value):
@@ -130,6 +134,7 @@ def document_identity(raw, fields, source_format=None):
             break
     return result
 
+@observe('tax_vietqr')
 def verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh=False):
     code = re.sub(r"[\s-]", "", str(tax_code or ""))
     base = {'tax_code': code, 'source': 'VietQR business API',

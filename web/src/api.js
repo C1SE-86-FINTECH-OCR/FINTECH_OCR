@@ -3,11 +3,11 @@ import {resolveApiRoot} from './apiRoot.js';
 export const ROOT = resolveApiRoot(import.meta.env.VITE_API_URL);
 let token = localStorage.getItem('fintech_token');
 export const authStore = {get:()=>token,set:(next)=>{token=next; if(next)localStorage.setItem('fintech_token',next);else localStorage.removeItem('fintech_token')}};
-export async function api(path,{method='GET',body,headers={},raw=false}={}) {
+export async function api(path,{method='GET',body,headers={},raw=false,signal}={}) {
  const h={...(token?{Authorization:`Bearer ${token}`}:{}) ,...headers};
  if(body && !(body instanceof FormData))h['Content-Type']='application/json';
  let response;
- try { response=await fetch(ROOT+invoiceReadPath(path,method),{method,headers:h,body:body?(body instanceof FormData?body:JSON.stringify(body)):undefined}); }
+ try { response=await fetch(ROOT+invoiceReadPath(path,method),{method,headers:h,signal,body:body?(body instanceof FormData?body:JSON.stringify(body)):undefined}); }
  catch{ throw new Error('Không kết nối được hệ thống. Hãy kiểm tra mạng hoặc đăng nhập lại khi phiên truy cập hết hạn.');}
  if(!response.ok){let json;try{json=await response.json()}catch{};const msg=typeof json?.detail==='string'?json.detail:Array.isArray(json?.detail)?json.detail.map(x=>x.msg).join('; '):`HTTP ${response.status}`;throw new Error(msg)}
  return raw?response:response.status===204?null:response.json();

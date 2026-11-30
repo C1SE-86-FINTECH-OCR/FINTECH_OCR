@@ -1,5 +1,6 @@
 """Gemini adapter that only receives normalized intents and aggregate facts."""
 from __future__ import annotations
+from .system_health import observe
 
 import logging
 import re
@@ -151,6 +152,7 @@ def _can_retry(started_at: float, attempt: int) -> tuple[bool, float]:
     return remaining >= delay + REQUEST_TIMEOUT_MS / 1000, delay
 
 
+@observe('gemini')
 def _call(
     prompt: str,
     system_instruction: str | None = None,
@@ -254,6 +256,7 @@ def _stream_error(exc: Exception) -> tuple[str,bool]:
     return 'upstream',False
 
 
+@observe('gemini')
 async def stream_text(
     prompt: str,
     system_instruction: str,
