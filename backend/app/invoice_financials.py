@@ -693,7 +693,8 @@ def arithmetic_rules(fields, rows, context):
         results.append(('VAT-EVIDENCE', False,
                         'Có nhóm VAT trên trang khác nhưng chưa xác định được phạm vi đối chiếu với tổng cuối hóa đơn; giữ bằng chứng và cần xem xét.'))
     elif (base is not None or not unresolved) and selected_base is not None and selected_base >= 0 and vat is not None and rate is not None:
-        okay = rate in (Decimal('0'), Decimal('5'), Decimal('8'), Decimal('10')) and abs(selected_base * rate / 100 - vat) < epsilon
+        # Arithmetic truth is separate from the supported-rate business rule.
+        okay = rate is not None and 0 <= rate <= 100 and abs(selected_base * rate / 100 - vat) < epsilon
         results.append(('VAT-ARITH', okay, 'VAT lệch cơ sở tính thuế sau điều chỉnh × thuế suất' + explanation))
     elif vat is not None or rate is not None or any(entry['role'] in ('vat', 'vat_rate', 'taxable_base') for entry in obs):
         results.append(('VAT-EVIDENCE', False,

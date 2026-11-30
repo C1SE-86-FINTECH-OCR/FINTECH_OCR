@@ -13,7 +13,7 @@ def folded(value):
     return ''.join(c for c in text if not unicodedata.combining(c))
 
 
-PARTY = re.compile(r'\b(?P<seller>don\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|supplier|seller(?: name)?)\b|'
+PARTY = re.compile(r'\b(?P<seller>(?:don|dxm)\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|supplier|seller(?: name)?)\b|'
                    r'\b(?P<buyer>don\s*v[ij]\s*mua\s*hang|ten don vi mua hang|nguoi mua(?: hang)?|buyer(?: name)?)\b')
 LABEL = re.compile(r'\b(?:(?P<prefix>seller|supplier|buyer)\s+)?'
     r'(?:m\s*[s5]\s*t|ma\s+s[o0]\s+thu[e3]|tax\s*(?:code|[il]\s*d))\b'
@@ -94,10 +94,11 @@ def _scan(text, page=1, scope=None, source='text', boxes=None):
                     role=None
                     break
                 parties=list(PARTY.finditer(before))
-                if len(parties)==1:
-                    role='seller' if parties[0].lastgroup=='seller' else 'buyer'
+                party_roles={party.lastgroup for party in parties}
+                if len(party_roles)==1:
+                    role=next(iter(party_roles))
                     break
-                if len(parties)>1:
+                if len(party_roles)>1:
                     # Without coordinates, a generic code in two columns has no role.
                     break
             company_headers={p.strip() for p in previous if re.match(r'^(?:cong ty|company|ho kinh doanh)\b',p.strip())}
@@ -109,7 +110,7 @@ def _scan(text, page=1, scope=None, source='text', boxes=None):
         tail=plain[match.end():]
         following=LABEL.search(tail.split('\n',1)[0])
         if not explicit and following and following['prefix']=='buyer' and any(
-                len(list(PARTY.finditer(p)))==2 for p in previous):
+                {party.lastgroup for party in PARTY.finditer(p)}=={'seller','buyer'} for p in previous):
             role='seller'
         personal_lines=previous[-8:]
         for at in range(len(previous)-1,-1,-1):

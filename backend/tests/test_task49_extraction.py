@@ -33,3 +33,24 @@ def test_spatial_rows_use_baseline_center_and_keep_two_rows_separate():
     words=[(10,10,90,30,'Product'),(200,13,230,28,'5'),(10,55,80,75,'Other'),(200,58,230,73,'2')]
     rows=e._spatial_lines(words)
     assert len(rows)==2 and [w[4] for w in rows[0]]==['Product','5']
+
+def test_role_words_inside_names_do_not_create_new_party_regions():
+    fields=e.extract_fields('Supplier: Example Supplier\nTax code: 0123456789\nBuyer: Example Buyer\nTax code: 0987654321','png')
+    assert fields['seller_name']=='Example Supplier' and fields['buyer_name']=='Example Buyer'
+    assert fields['seller_tax_code']=='0123456789' and fields['buyer_tax_code']=='0987654321'
+
+def test_nested_store_name_is_not_a_second_label():
+    assert e.extract_fields('Đơn vị bán hàng: Cửa hàng thương mại','png')['seller_name']=='Cửa hàng thương mại'
+
+def test_unknown_document_still_requires_review():
+    invoice=SimpleNamespace(document_type='unknown',invoice_number='X-12',invoice_date=None,
+        seller_name='Example',seller_tax_code=None,buyer_tax_code=None,total_amount=Decimal('0'),
+        subtotal=None,vat_amount=None,vat_rate=None,currency='VND')
+    assert any(code=='DOCUMENT-TYPE' and not passed for code,passed,_ in e.validate(invoice,[]))
+
+def test_unsupported_rate_policy_is_separate_from_correct_arithmetic():
+    invoice=SimpleNamespace(document_type='einvoice',invoice_number='X-12',invoice_date=None,
+        seller_tax_code='0123456789',buyer_tax_code=None,total_amount=Decimal('107'),
+        subtotal=Decimal('100'),vat_amount=Decimal('7'),vat_rate=Decimal('7'),currency='VND')
+    checks={code:passed for code,passed,_ in e.validate(invoice,[{'description':'Example','amount':Decimal('100')}])}
+    assert checks['VAT-RATE'] is False and checks['VAT-ARITH'] is True
