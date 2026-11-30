@@ -1,5 +1,6 @@
 """Run from backend with python -m pytest tests/test_extraction.py -q."""
 from datetime import date
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,14 +51,14 @@ def test_noisy_vietnamese_invoice_ocr():
 
 def test_money_and_english():
     assert money("8.800.000") == 8800000.0
-    assert money("1,234.56") == 1234.56
+    assert money("1,234.56") == Decimal('1234.56')
     raw = (
         "Invoice No: AB12345\nDate: 12/10/2026\n"
         "Supplier: Example Shop Ltd\nTax code: 0312345678\nTOTAL: 1,234.56\n"
     )
     r = extract_fields(raw, "jpg")
     assert r["invoice_number"] == "AB12345"
-    assert r["total_amount"] == 1234.56
+    assert r["total_amount"] == Decimal('1234.56')
     assert r["seller_name"] == "Example Shop Ltd"
 
 

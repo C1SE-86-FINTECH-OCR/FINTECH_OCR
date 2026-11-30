@@ -42,7 +42,7 @@ def invoice_db():
 
 
 def _run(db, invoice, monkeypatch, results):
-    monkeypatch.setattr(api, "validate", lambda _invoice, _items=None: results)
+    monkeypatch.setattr(api, "validate", lambda _invoice, _items=None, **_context: results)
     validators(db, invoice)
     db.commit()
 

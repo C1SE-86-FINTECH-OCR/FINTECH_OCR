@@ -227,6 +227,7 @@ def test_invoice_edit_unsupported_vat_rate_marks_needs_review(api_env):
     headers = {"Authorization": f"Bearer {token}"}
     with client.app.state.phase2_test_session() as db:
         invoice = db.query(Invoice).filter_by(invoice_number="PAGE-001").one()
+        invoice.document_type = "einvoice"  # This case tests VAT policy on a known invoice.
         invoice.invoice_date = datetime.now(timezone.utc).date()
         invoice.seller_tax_code = "0312345678"
         invoice.buyer_tax_code = "0401234567"
@@ -355,6 +356,7 @@ def test_xml_upload_persists_extracted_items_and_returns_invoice_details(api_env
     assert returned_item == {
         "id": returned_item["id"], "line_no": 1, "description": "Test service",
         "unit": None, "quantity": None, "unit_price": None, "amount": 1000.0,
+        "exact_values": {"quantity": None, "unit_price": None, "amount": "1000.00"},
     }
     assert not any(warning["rule"] == "ITEM-SUM" for warning in response.json()["warnings"])
     with client.app.state.phase2_test_session() as db:
@@ -499,6 +501,7 @@ def test_uat_9f_xml_upload_extracts_fields_and_preserves_original_file(api_env):
         "id": body["items"][0]["id"], "line_no": 1,
         "description": "Test service UAT 9F XML", "unit": None,
         "quantity": None, "unit_price": None, "amount": 200000,
+        "exact_values": {"quantity": None, "unit_price": None, "amount": "200000.00"},
     }
     assert not any(warning["rule"] == "ITEM-SUM" for warning in body["warnings"])
 
@@ -506,7 +509,11 @@ def test_uat_9f_xml_upload_extracts_fields_and_preserves_original_file(api_env):
         invoice = db.get(Invoice, invoice_id)
         extraction = db.query(ExtractionRun).filter_by(invoice_id=invoice_id).one()
         line = db.query(InvoiceItem).filter_by(invoice_id=invoice_id).one()
-        assert invoice.validation_status == "valid"
+        # Source XML has VAT money but no printed rate. Do not manufacture 8%
+        # or certify its VAT arithmetic merely because the grand total matches.
+        assert invoice.validation_status == "needs_review"
+        assert invoice.vat_rate is None
+        assert any(warning["rule"] == "VAT-EVIDENCE" for warning in body["warnings"])
         assert extraction.status == "completed"
         assert extraction.extracted_json["items"][0]["description"] == "Test service UAT 9F XML"
         assert line.quantity is None and line.unit_price is None
@@ -725,6 +732,7 @@ def test_employee_can_edit_line_items_and_subtotal_is_validated(api_env):
     headers = {"Authorization": f"Bearer {employee}"}
     with client.app.state.phase2_test_session() as db:
         invoice = db.query(Invoice).filter_by(invoice_number="PAGE-001").one()
+        invoice.document_type = "einvoice"  # Unknown-document review is a different validation concern.
         invoice.invoice_date = datetime(2026, 1, 10, tzinfo=timezone.utc).date()
         invoice.seller_tax_code = "0312345678"
         invoice.buyer_tax_code = "0401234567"

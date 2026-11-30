@@ -1,14 +1,32 @@
-import os
 import secrets
-os.environ['DATABASE_URL']='sqlite:///./test_fintech.db'
-os.environ['UPLOAD_DIR']='test_uploads'
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
-from app.core import Base,engine,SessionLocal,hash_password
+from app.core import Base,hash_password,db_session
 from app.models import User
 from app.main import app
+import app.main as api
 
-def test_auth_and_rbac():
+@pytest.fixture
+def auth_database(monkeypatch,tmp_path):
+    engine=create_engine('sqlite://',connect_args={'check_same_thread':False},poolclass=StaticPool)
+    factory=sessionmaker(bind=engine)
+    Base.metadata.create_all(engine)
+    def session():
+        with factory() as db:yield db
+    previous=dict(app.dependency_overrides)
+    app.dependency_overrides[db_session]=session
+    monkeypatch.setattr(api,'engine',engine)
+    monkeypatch.setattr(api,'storage_dir',lambda:tmp_path)
+    try:yield engine,factory
+    finally:
+        app.dependency_overrides.clear();app.dependency_overrides.update(previous)
+        engine.dispose()
+
+def test_auth_and_rbac(auth_database):
+    engine,SessionLocal=auth_database
     test_password=secrets.token_urlsafe(24)
     Base.metadata.create_all(engine)
     with SessionLocal() as db:
