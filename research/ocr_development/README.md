@@ -4,6 +4,12 @@
 
 ## Phiên bản đang hoạt động
 
+Runtime ở gốc đã được nâng cấp tiếp qua Task 4.1–4.9. Kết quả development Task 4.9: 170/225 giá trị đúng (75,6%) trên 9 ảnh, chưa nghiệm thu; không suy ra độ chính xác trên hóa đơn độc lập. Nhãn và công cụ đo nằm tại `backend/tests/task49_ground_truth.json`, `task49_evaluation.py`; ảnh gốc không được đưa vào Git. Task 4.10 chưa triển khai.
+
+`current/` là snapshot nghiên cứu lịch sử trước Task 4, không phải bản runtime mới nhất. `variants/ollama/provider_configuration.patch` bảo toàn hai hàm cấu hình cũ tìm được khi đọc stash; chỉ dùng để đối chiếu, không tự áp dụng. Các phiên bản khác trong 7 stash có thể khác runtime và không được phục hồi đè.
+
+`current/backend/requirements-paddle-cpu.txt` lưu dependency của môi trường nghiên cứu riêng Python 3.12, đã bỏ đường dẫn wheel cá nhân. Cần xác minh khả năng cài trên máy đích; không cài vào Backend chính. Lượt đánh giá PaddleOCR Task 4.9 timeout 180 giây, chưa có kết quả so sánh hợp lệ. Không đổi engine mặc định hoặc bật Gemini gửi ảnh dựa trên snapshot này.
+
 Các thư mục `backend/app`, `backend/tools/ocr_benchmark` và `web/src` ở gốc repository tiếp tục sử dụng phiên bản đã tích hợp qua PR #26 và #27. Không thay đổi cấu hình Gemini, Gate G13, chính sách confidence hoặc database khi lưu trữ các nguồn bên dưới.
 
 ## Nội dung

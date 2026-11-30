@@ -193,3 +193,20 @@
   .invoice-field-group[data-group="parties"] label[data-field] { grid-column: auto; grid-row: auto; }
   .invoice-data-panel .field-grid label .field-label { min-height: 0; }
 }
+
+.invoice-data-panel .field-label { flex-wrap: wrap; gap: 5px; }
+.invoice-data-panel .review-extracted { color: var(--muted); background: transparent; }
+.invoice-data-panel .review-absent, .invoice-data-panel .review-not_present,
+.invoice-data-panel .review-not_applicable, .invoice-data-panel .review-insufficient_evidence,
+.invoice-data-panel .review-not_observed { color: var(--muted,#64748b); background: transparent; }
+.invoice-items-panel .invoice-item-field { min-width: 0; display: grid; gap: 4px; }
+.invoice-items-panel .invoice-item-field small { display: block; color: var(--muted,#64748b); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.invoice-items-panel .invoice-item-field > span { min-height:42px; display:flex; align-items:center; }
+.invoice-data-panel .review-corrected { color: var(--accent); }
+.invoice-data-panel .review-unsaved { color: #b7791f; }
+.invoice-data-panel label[data-field="seller_address"] { grid-column: 1 / -1; }
+.invoice-original-values { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 8px; padding: 12px; }
+.invoice-original-values dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.invoice-save-bar { flex-wrap: wrap; }
+.invoice-save-bar .btn { min-height: 42px; }
+@media (max-width: 600px) { .invoice-save-bar .btn { width:100%; } }

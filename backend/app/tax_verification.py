@@ -3,7 +3,8 @@ from .system_health import observe, record
 import re
 import time
 import unicodedata
-from threading import Lock
+from threading import Lock, RLock
+from copy import deepcopy
 from datetime import datetime, timezone
 import httpx
 import os
@@ -12,9 +13,12 @@ from pathlib import Path
 _cache = {}
 _lock = Lock()
 _token = None
+_lookup_lock = RLock()
+_business_lock = RLock()
+_business_cache = {}
 
 
-def supplementary_business(code):
+def _fetch_supplementary_business(code):
     """Optional authorized Casso IDKit; never scrape tax portals or log credentials."""
     global _token
     app_id, secret = os.getenv('CASSO_APP_ID'), os.getenv('CASSO_APP_SECRET')
@@ -53,6 +57,25 @@ def supplementary_business(code):
         record('tax_casso', 'error', 'recent_operation_failed')
         return None
 
+def supplementary_business(code):
+    if not re.fullmatch(r'[0-9]{10}(?:[0-9]{3})?',str(code or '')):
+        return None
+    if not _business_lock.acquire(timeout=.25):return None
+    try:
+        entry=_business_cache.get(code)
+        if entry and entry[0]>time.monotonic():
+            value=deepcopy(entry[1])
+            if value:value['_lookup_cached']=True
+            return value
+        value=_fetch_supplementary_business(code)
+        if value:value={**value,'_lookup_checked_at':datetime.now(timezone.utc).isoformat(),'_lookup_cached':False}
+        if len(_business_cache)>=512:_business_cache.pop(next(iter(_business_cache)))
+        _business_cache[code]=(time.monotonic()+(3600 if value else 30),deepcopy(value))
+        return deepcopy(value)
+    finally:
+        _business_lock.release()
+
+
 def normalize_name(value):
     text = unicodedata.normalize('NFD', str(value or '').casefold().replace('\u0111', 'd'))
     return ''.join(c for c in text if c.isalnum())
@@ -83,9 +106,15 @@ def compare_names(observed, registered, *, complete=False):
     return 'mismatch' if complete else 'insufficient_data'
 
 
-def document_identity(raw, fields, source_format=None):
+def document_identity(raw, fields, source_format=None, *, tax_evidence=None):
     """Recover only contiguous source lines, never complete a name from registry data."""
     result=dict(fields)
+    from .tax_identity import tax_identity
+    identity = tax_evidence if tax_evidence is not None else tax_identity(raw,
+        structured=fields if source_format=='xml' else None,source_format=source_format)
+    for role,observation in identity['roles'].items():
+        result[role+'_tax_code'] = observation['value']
+    result['tax_identity'] = identity
     folded=' '.join(name_tokens(raw))
     kind = ('tax_registration' if 'giay chung nhan dang ky thue' in folded else
             'business_registration' if 'giay chung nhan dang ky doanh nghiep' in folded else
@@ -93,6 +122,19 @@ def document_identity(raw, fields, source_format=None):
     result['tax_document_kind']=kind
     result['seller_name_complete'] = source_format == 'xml' and bool(fields.get('seller_name'))
     lines=[line.strip() for line in raw.replace('\f','\n\n').splitlines()]
+    from .tax_identity import PARTY, folded as tax_folded
+    active=None
+    addresses=set()
+    for index,line in enumerate(lines):
+        anchors=list(PARTY.finditer(tax_folded(line)))
+        if anchors:active=anchors[0].lastgroup if len(anchors)==1 else None
+        address=re.match(r'^(?:dia chi|address|registered address)\s*[:：]\s*(.+)$',tax_folded(line))
+        if active=='seller' and address:
+            literal=re.split(r'[:：]',line,maxsplit=1)[1].strip()
+            if literal:addresses.add(literal)
+    if len(addresses)==1:
+        result['seller_address']=next(iter(addresses))
+        result['seller_address_complete']=source_format=='xml'
     original=str(fields.get('seller_name') or '').strip()
     from .invoice_financials import party_value_kind
     def allowed_name(value):
@@ -135,8 +177,9 @@ def document_identity(raw, fields, source_format=None):
     return result
 
 @observe('tax_vietqr')
-def verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh=False):
-    code = re.sub(r"[\s-]", "", str(tax_code or ""))
+def _verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh=False):
+    from .tax_identity import normalize_identifier
+    code = normalize_identifier(tax_code) or str(tax_code or '').strip()
     base = {'tax_code': code, 'source': 'VietQR business API',
             'invoice_authenticity_verified': False}
     if not re.fullmatch(r"[0-9]{10}(?:[0-9]{3})?", code):
@@ -162,12 +205,12 @@ def verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh
                 result = {**base, 'status': 'found', 'registered_name': data['name'],
                           'registered_address': data.get('address') if isinstance(data.get('address'),str) else None}
             else:
-                return {**base, 'status': 'unavailable', 'reason': 'invalid_provider_response'}
+                result = {**base, 'status': 'unavailable', 'reason': 'invalid_provider_response'}
             result.update(checked_at=datetime.now(timezone.utc).isoformat(), cached=False)
             with _lock:
                 if len(_cache) >= 512:
                     _cache.pop(next(iter(_cache)))
-                _cache[key] = (time.monotonic() + (3600 if result['status'] == 'found' else 60), dict(result), time.monotonic())
+                _cache[key] = (time.monotonic() + (3600 if result['status'] == 'found' else 30 if result['status']=='unavailable' else 60), dict(result), time.monotonic())
         except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
             failure = {**base, 'status': 'unavailable', 'error_type': type(exc).__name__,
                        'checked_at': datetime.now(timezone.utc).isoformat(),
@@ -182,8 +225,41 @@ def verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh
     return result
 
 
-def verification_context(fields, refresh=False):
-    result = verify_tax_code(fields.get('seller_tax_code'), fields.get('seller_name'), refresh=refresh)
+def verify_tax_code(tax_code, expected_name=None, expected_address=None, refresh=False):
+    # Serialize cache fill, including concurrent uploads of the same company.
+    if not _lookup_lock.acquire(timeout=.25):
+        return {'tax_code':str(tax_code or ''),'status':'unavailable','reason':'lookup_busy',
+                'source':'VietQR business API','invoice_authenticity_verified':False}
+    try:
+        return _verify_tax_code(tax_code,expected_name,expected_address,refresh)
+    finally:
+        _lookup_lock.release()
+
+
+def verify_observed_tax(fields, identity=None, *, refresh=False, lookup=None):
+    """Only confirmed organization identifiers may reach existing providers."""
+    observation=(identity or {}).get('roles',{}).get('seller')
+    if observation is not None and (observation.get('state')!='extracted' or not observation.get('lookup_eligible')
+            or observation.get('value') != fields.get('seller_tax_code')):
+        return {'tax_code':'','status':'invalid_or_missing_tax_code','source':'Local document evidence',
+                'invoice_authenticity_verified':False,
+                'reason':'personal_identifier_requires_authorized_lookup' if observation.get('kind')=='personal_identifier' else 'tax_identity_not_confirmed',
+                'tax_id_observation':{'state':observation['state'],'kind':observation.get('kind'),
+                                      'lookup_eligible':False}}
+    result=(lookup or verify_tax_code)(fields.get('seller_tax_code'),fields.get('seller_name'),refresh=refresh)
+    if observation is not None:
+        result={**result,'tax_id_observation':{'state':observation['state'],'kind':observation.get('kind'),
+                                            'lookup_eligible':observation['lookup_eligible']}}
+    return result
+
+
+def _verification_context(fields, refresh=False, *, lookup=None):
+    try:
+        result = verify_observed_tax(fields, fields.get('tax_identity'), refresh=refresh,lookup=lookup)
+    except Exception as exc:
+        result={'tax_code':'','status':'unavailable','source':'Tax lookup',
+                'error_type':type(exc).__name__,'invoice_authenticity_verified':False}
+    result.setdefault('checked_at',datetime.now(timezone.utc).isoformat())
     result['official_lookup_url'] = 'https://hoadondientu.gdt.gov.vn/'
     result['invoice_verification_status'] = 'not_verified'
     result['document_kind'] = fields.get('tax_document_kind','unknown')
@@ -194,14 +270,36 @@ def verification_context(fields, refresh=False):
         result['name_comparison']=compare_names(fields.get('seller_name'),result['registered_name'],complete=result['name_observation_complete'])
     result['operating_status'] = None
     result['tax_department'] = None
-    extra = supplementary_business(result['tax_code']) if result['status'] == 'found' else None
+    try:
+        extra = supplementary_business(result['tax_code']) if result['status'] == 'found' else None
+    except Exception:
+        extra = None
+    result['sources']=[{'source':result.get('source'),'status':result['status'],
+        'checked_at':result['checked_at'],'name':result.get('registered_name'),'address':result.get('registered_address')}]
+    conflicts=[]
+    if extra and re.sub(r'[^0-9]','',str(extra.get('taxCode',''))) != result.get('tax_code'):
+        conflicts.append('tax_code')
+        result['sources'].append({'source':'Casso IDKit','status':'unconfirmed','reason':'provider_identifier_mismatch'})
+        extra=None
     if extra:
+        result['sources'].append({'source':'Casso IDKit','status':'found',
+            'checked_at':extra.get('_lookup_checked_at',datetime.now(timezone.utc).isoformat()),'cached':extra.get('_lookup_cached',False),
+            'name':extra.get('name'),'address':extra.get('address')})
+        for target,key in (('registered_name','name'),('registered_address','address')):
+            value=extra.get(key)
+            if isinstance(value,str) and value.strip() and result.get(target):
+                agrees=(compare_names(result[target],value,complete=True)=='match' if key=='name'
+                        else normalize_name(result[target])==normalize_name(value))
+                if not agrees:conflicts.append(target)
+            elif isinstance(value,str) and value.strip():
+                result[target]=value
         for target, key in (('operating_status','status'),('tax_department','taxDepartment')):
             value = extra.get(key)
             if isinstance(value, dict):
                 value = value.get('name') or value.get('label')
             result[target] = value if isinstance(value,str) else None
         result['supplementary_source'] = 'Casso IDKit'
+    result['supplementary_status']='available' if extra else 'unavailable' if result['status']=='found' else 'not_requested'
     result['comparisons'] = [
         {'field': 'tax_code', 'observed': fields.get('seller_tax_code'),
          'registered': result.get('tax_code') if result['status'] == 'found' else None,
@@ -210,22 +308,42 @@ def verification_context(fields, refresh=False):
          'registered': result.get('registered_name'), 'status': result.get('name_comparison', 'unconfirmed')},
         {'field': 'address', 'observed': fields.get('seller_address'),
          'registered': result.get('registered_address'), 'status': ('unconfirmed' if not fields.get('seller_address') or not result.get('registered_address') else
-             'match' if normalize_name(fields['seller_address']) == normalize_name(result['registered_address']) else 'needs_review')},
+             'match' if normalize_name(fields['seller_address']) == normalize_name(result['registered_address']) else
+             'mismatch' if fields.get('seller_address_complete') else 'needs_review')},
     ]
     for key in ('operating_status','tax_department'):
+        observed=fields.get(key)
         result['comparisons'].append({'field':key, 'observed':fields.get(key),
-            'registered':result.get(key), 'status':'unconfirmed'})
-    states=[row['status'] for row in result['comparisons'] if row['field'] in ('tax_code','name','address')]
+            'registered':result.get(key), 'status':('unconfirmed' if not observed or not result.get(key) else
+                'match' if normalize_name(observed)==normalize_name(result[key]) else 'mismatch')})
+    states=[row['status'] for row in result['comparisons'] if row['field'] in ('tax_code','name','address')
+            or row['field']=='operating_status' and row['observed']]
+    result['source_conflicts']=conflicts
     result['overall_comparison'] = ('mismatch' if 'mismatch' in states else
         'partial_match' if 'partial_match' in states else
         'match' if states and all(state=='match' for state in states) else
         'insufficient_data')
+    if conflicts:result['overall_comparison']='insufficient_data'
     result['comparison_note'] = {
         'match':'Các trường có dữ liệu đối chiếu trùng khớp; không phải xác nhận hóa đơn hợp pháp.',
         'partial_match':'Tên có phần trùng khớp nhưng OCR có thể chưa đầy đủ; cần đối chiếu chứng từ.',
         'mismatch':'Có trường khác dữ liệu đăng ký; chưa kết luận gian lận hoặc tính hợp pháp.',
         'insufficient_data':'Đã giữ các kết quả từng trường; chưa đủ dữ liệu để kết luận tổng thể.'}[result['overall_comparison']]
+    if conflicts:result['comparison_note']='Các nguồn cung cấp thông tin mâu thuẫn; giữ riêng kết quả từng nguồn và cần kiểm tra thủ công.'
     return result
+
+
+def verification_context(fields, refresh=False, *, lookup=None):
+    try:
+        return _verification_context(fields,refresh,lookup=lookup)
+    except Exception as exc:
+        return {'tax_code':'','status':'unavailable','source':'Tax lookup','error_type':type(exc).__name__,
+            'checked_at':datetime.now(timezone.utc).isoformat(),'comparisons':[],
+            'overall_comparison':'insufficient_data','comparison_status':'insufficient_data',
+            'comparison_note':'Tra cứu tạm thời không khả dụng; giữ nguyên dữ liệu chứng từ.',
+            'invoice_authenticity_verified':False,'invoice_verification_status':'not_verified',
+            'document_kind':fields.get('tax_document_kind','unknown'),
+            'official_lookup_url':'https://hoadondientu.gdt.gov.vn/'}
 
 
 def tax_question_code(question):

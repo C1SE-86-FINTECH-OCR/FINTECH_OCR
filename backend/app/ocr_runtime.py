@@ -186,6 +186,11 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
         findings.append({'code': 'FINANCIAL_CONTEXT_UNAVAILABLE', 'requires_review': True,
                          'reason': 'Không hoàn tất phân tích phạm vi tài chính; giữ nguyên dữ liệu OCR, cần xem xét.'})
     metadata['financial_context'] = financial
+    import re
+    raw_plain=extraction._plain(result.raw_text)
+    financial['item_table_observed']=bool(re.search(r'\bstt\b|\b(?:so luong|quantity|qty)\b',raw_plain)
+        and re.search(r'ten\s*hang|description|don\s*gia|unit price',raw_plain))
+    financial['seller_label_observed']=bool(re.search(r'don\s*vi\s*ban\s*hang|cua hang|seller|supplier',raw_plain))
     financial['coverage_incomplete'] = bool(metadata.get('truncated') or metadata.get('coverage_incomplete')
         or any(page.get('status') in ('partial', 'failed') for page in metadata.get('evidence', {}).get('pages', [])))
     _apply_document_semantics(result, metadata, financial, findings, source_format)
@@ -256,6 +261,40 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
                     or any(not passed for _code, passed, _message in review)
                     or any(finding.get('requires_review') for finding in findings)
                     or bool(warnings) or bool(metadata.get('requires_review')))
+    # Observation state is separate from confidence: no invented probability
+    # and no assertion that an unread scan truly lacks a field.
+    source_text = extraction._plain(result.raw_text)
+    labels = {'seller_tax_code':r'ma so thue|\bmst\b|tax code',
+              'buyer_tax_code':r'nguoi mua|buyer', 'invoice_number':r'so hoa don|invoice no|so bill',
+              'invoice_date':r'ngay|date', 'subtotal':r'cong tien hang|subtotal',
+              'vat_amount':r'tien thue|vat amount', 'total_amount':r'thanh toan|total'}
+    import re
+    states = {}
+    for key,pattern in labels.items():
+        if fields.get(key) is not None:
+            state = 'extracted'
+        elif metadata.get('coverage_incomplete'):
+            state = 'unreadable'
+        elif re.search(pattern,source_text):
+            state = 'needs_review'
+        elif source_format == 'xml':
+            state = 'absent'
+        elif fields.get('document_type') == 'bill' and key in ('seller_tax_code','buyer_tax_code','vat_amount'):
+            state = 'not_applicable'
+        else:
+            state = 'not_observed'
+        states[key] = {'state':state,'source_format':source_format}
+    metadata['field_observations'] = states
+    for role,observation in metadata.get('tax_identity',{}).get('roles',{}).items():
+        if observation.get('value') != fields.get(role+'_tax_code'):
+            # Reference-invoice filtering or optional stages may have rejected a
+            # value; stale extraction evidence must never authorize a lookup.
+            observation.update(state='uncertain',value=None,lookup_eligible=False)
+            metadata['tax_identity'].update(state='uncertain',requires_review=True)
+            fields={**fields,role+'_tax_code':None}
+            metadata['requires_review']=True
+        metadata['field_observations'][role+'_tax_code']={
+            'state':observation['state'],'source_format':source_format}
     return OCRResult(fields, items, result.raw_text, result.method, metadata)
 
 
@@ -386,6 +425,7 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
     def current(metadata=None):
         from .ocr_preprocessing import capture_preprocessing
         pdf_evidence = None
+        tax_pages = None
         with capture_preprocessing() as preprocessing, extraction.capture_extraction_coverage() as coverage:
             if ext == 'pdf' and reader is extraction.text_from_file:
                 from .ocr_pdf import extract_pdf
@@ -395,6 +435,58 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
                 raw, method = reader(data, ext)
                 fields = extraction.extract_fields(raw, ext)
                 rows = extraction.extract_line_items(data, ext, raw)
+                if ext == 'xml':
+                    fields = extraction.extract_xml_fields(data)
+                    tax_cells = [{'line_no':row['line_no'], **{key:row[key] for key in ('vat_rate','vat_amount') if key in row}}
+                                 for row in rows if any(key in row for key in ('vat_rate','vat_amount'))]
+                    if tax_cells:
+                        metadata = {**(metadata or {}), 'item_tax_observations': tax_cells}
+                elif ext in ('jpg','jpeg','png') and reader is extraction.text_from_file:
+                    import io
+                    from PIL import Image
+                    with Image.open(io.BytesIO(data)) as image:
+                        prepared = extraction._prepare_image(image)
+                    try:
+                        observed = {}
+                        spatial_rows = extraction._image_spatial_items(prepared, observed)
+                        if spatial_rows:
+                            rows = spatial_rows
+                        layout_text = '\n'.join(' '.join(str(w[4]) for w in row)
+                            for row in extraction._spatial_lines(observed.get('words', [])))
+                        # Geometry repairs reading order, while the original text
+                        # remains the source for totals and the audit trail.
+                        parties = extraction._party_fields(extraction._lines(layout_text))
+                        for key,value in parties.items():
+                            if value is not None and fields.get(key) is None:
+                                fields[key] = value
+                        geometric=extraction.extract_fields(layout_text,ext)
+                        conflicts=[]
+                        for key in ('subtotal','vat_amount','vat_rate','total_amount'):
+                            if geometric.get(key) is not None:
+                                if fields.get(key) is None:fields[key]=geometric[key]
+                                elif fields[key]!=geometric[key]:
+                                    conflicts.append({'field':key,'text_value':str(fields[key]),'layout_value':str(geometric[key])})
+                                    fields[key]=None
+                        if conflicts:
+                            metadata={**(metadata or {}),'numeric_evidence_conflicts':conflicts}
+                        for key,value in observed.get('summary_fields',{}).items():
+                            fields[key]=value
+                        if observed.get('summary_evidence'):
+                            metadata={**(metadata or {}),'summary_cell_evidence':observed['summary_evidence']}
+                        raw+='\n'+layout_text
+                        metadata={**(metadata or {}),'evidence':{'pages':[{'page':1,'source':'image-ocr',
+                            'coordinate_space':'OpenCV prepared raster pixels','raw_text':layout_text,
+                            'boxes':[{'text':str(w[4]),'polygon':[[w[0],w[1]],[w[2],w[1]],[w[2],w[3]],[w[0],w[3]]]} for w in observed.get('words',[])]}]}}
+                        fields.update(extraction.spatial_party_fields(observed.get('words', [])))
+                        fields.update(extraction.read_party_name_regions(prepared,observed.get('words',[]),fields))
+                        from .tax_identity import recover_tax_regions
+                        tax_pages = [{'raw_text':raw,'words':observed.get('words',[]),'page':1,
+                            'tax_crop_candidates':recover_tax_regions(prepared,observed.get('words',[]))}]
+                    except (RuntimeError, ValueError, OSError, extraction.pytesseract.TesseractError):
+                        extraction._coverage_finding('IMAGE_LAYOUT_UNAVAILABLE',
+                            'Không đọc được bố cục; giữ kết quả OCR văn bản, cần kiểm tra.')
+                    finally:
+                        prepared.close()
         if ext != 'xml':
             metadata = {**(metadata or {}), 'preprocessing': preprocessing}
             metadata.setdefault('requested_pipeline', pipeline)
@@ -416,6 +508,17 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
             metadata = {**(metadata or {}), 'requested_pipeline': pipeline, 'used_pipeline': 'current',
                         'findings': [*(metadata or {}).get('findings', []), *coverage],
                         'coverage_incomplete': True, 'requires_review': True}
+        from .tax_identity import tax_identity
+        identity = tax_identity(raw, pages=pdf_evidence.get('pages') if pdf_evidence else tax_pages,
+            structured=fields if ext=='xml' else None, source_format=ext,
+            incomplete=bool((metadata or {}).get('coverage_incomplete')))
+        for role,observation in identity['roles'].items():
+            fields[role+'_tax_code'] = observation['value']
+        metadata = {**(metadata or {}),'tax_identity':identity}
+        if identity['requires_review']:
+            metadata['requires_review'] = True
+            metadata['findings'] = [*metadata.get('findings',[]),
+                {'code':'TAX_IDENTITY_REVIEW_REQUIRED','requires_review':True}]
         return OCRResult(fields, rows, raw, method, metadata)
 
     if pipeline == 'current':

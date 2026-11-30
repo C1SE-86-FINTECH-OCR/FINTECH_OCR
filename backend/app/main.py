@@ -44,6 +44,7 @@ from . import travel
 import asyncio
 from . import chatbot_queries
 from .tax_verification import verify_tax_code, verification_context, tax_question_code, tax_summary, document_identity
+from .tax_verification import verify_observed_tax
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +152,37 @@ def fail(message:str,status=400):raise HTTPException(status_code=status,detail=m
 def ser(u):return {'id':u.id,'full_name':u.full_name,'email':u.email,'role':u.role,'status':u.status,'last_login_at':u.last_login_at.isoformat() if u.last_login_at else None}
 def profile_ser(u):return {**ser(u),'phone':u.phone,'team':u.team,'employee_code':u.employee_code,'avatar_url':f'/profile/avatar?v={u.updated_at.isoformat() if u.updated_at else u.id}' if u.avatar_data else None}
 def decimal(v):return float(v) if v is not None else None
+
+
+def invoice_supplemental(db,invoice_id,metadata=None):
+    """No new columns: explicit human overrides live in the correction ledger."""
+    if metadata is None:
+        source=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==invoice_id).order_by(ExtractionRun.id.desc()).limit(1))
+        metadata=(source.extracted_json or {}).get('_ocr',{}) if source else {}
+    metadata=metadata or {}
+    tax=metadata.get('tax_verification',{})
+    fields={'seller_address':next((row.get('observed') for row in tax.get('comparisons',[])
+                                  if row.get('field')=='address'),None),'discount_amount':None}
+    discounts={str(row['value']) for row in metadata.get('financial_context',{}).get('observations',[])
+               if row.get('role')=='discount' and row.get('scope')=='document' and row.get('value') is not None}
+    if len(discounts)==1:fields['discount_amount']=next(iter(discounts))
+    corrections=db.scalars(select(InvoiceCorrection).where(InvoiceCorrection.invoice_id==invoice_id)
+                            .order_by(InvoiceCorrection.id)).all()
+    for row in corrections:
+        if row.field_name in fields:fields[row.field_name]=row.new_value
+    return fields,corrections
+
+
+def invoice_review_context(metadata,supplemental,corrections):
+    from copy import deepcopy
+    context=deepcopy(metadata.get('financial_context') or {})
+    if any(row.field_name=='discount_amount' for row in corrections):
+        context['observations']=[row for row in context.get('observations',[]) if row.get('role')!='discount']
+        if supplemental['discount_amount'] is not None:
+            context['adjustment_observed']=True
+            context['observations'].append({'role':'discount','value':supplemental['discount_amount'],
+                'scope':'document','source':'human_correction','page':None,'line':None})
+    return context
 def excel_text(v):
     if v is None:return ''
     value=str(v)
@@ -164,7 +196,28 @@ def inv_ser(i,db,details=False):
     payload={'id':i.id,'file_id':i.file_id,'filename':f.original_filename,'uploaded_by':f.uploaded_by,'invoice_number':i.invoice_number,'invoice_symbol':i.invoice_symbol,'invoice_date':i.invoice_date.isoformat() if i.invoice_date else None,'seller_name':i.seller_name,'seller_tax_code':i.seller_tax_code,'buyer_name':i.buyer_name,'buyer_tax_code':i.buyer_tax_code,'currency':i.currency,'subtotal':decimal(i.subtotal),'vat_rate':decimal(i.vat_rate),'vat_amount':decimal(i.vat_amount),'total_amount':decimal(i.total_amount),'confidence_score':i.confidence_score,'validation_status':i.validation_status,'approval_status':i.approval_status,'lookup_status':i.lookup_status,'document_type':i.document_type,'source_type':source_type,'qr_url':i.qr_url,'created_at':i.created_at.isoformat() if i.created_at else None,'updated_at':i.updated_at.isoformat() if i.updated_at else None}
     payload['approval_sla'] = approval_sla.latest(db, i.id, i.approval_status)
     if details:
-        payload['items']=[{'id':x.id,'line_no':x.line_no,'description':x.description,'unit':x.unit,'quantity':decimal(x.quantity),'unit_price':decimal(x.unit_price),'amount':decimal(x.amount)} for x in db.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id==i.id).order_by(InvoiceItem.line_no)).all()]
+        source_run=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id).order_by(ExtractionRun.id.desc()).limit(1))
+        source_json=(source_run.extracted_json or {}) if source_run else {}
+        supplemental,corrections=invoice_supplemental(db,i.id,source_json.get('_ocr'))
+        payload.update(supplemental)
+        numeric_keys=('subtotal','vat_rate','vat_amount','total_amount')
+        payload['exact_values']={key:str(getattr(i,key)) if getattr(i,key) is not None else None for key in numeric_keys}
+        original_keys=('seller_name','seller_tax_code','buyer_name','buyer_tax_code','invoice_date','invoice_number',*numeric_keys)
+        events=db.scalars(select(AuditLog).where(AuditLog.entity_type=='invoice',AuditLog.entity_id==i.id,
+            AuditLog.action.in_(['invoice.corrected','invoice.extraction_reviewed'])).order_by(AuditLog.id.desc())).all()
+        latest=events[0] if events else None
+        reviewer=db.get(User,latest.actor_id) if latest and latest.action=='invoice.extraction_reviewed' else None
+        payload['extraction_review']={'state':'reviewed' if latest and latest.action=='invoice.extraction_reviewed' else 'not_confirmed',
+            'has_original':bool(source_json),
+            'original_fields':{key:source_json.get(key) for key in original_keys},
+            'edited_fields':sorted({row.field_name for row in corrections}),
+            'confirmed_by':latest.actor_id if latest and latest.action=='invoice.extraction_reviewed' else None,
+            'confirmed_by_name':reviewer.full_name if reviewer else None,
+            'confirmed_at':latest.created_at.isoformat() if latest and latest.action=='invoice.extraction_reviewed' else None}
+        invoice_rows=db.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id==i.id).order_by(InvoiceItem.line_no)).all()
+        payload['items']=[{'id':x.id,'line_no':x.line_no,'description':x.description,'unit':x.unit,'quantity':decimal(x.quantity),'unit_price':decimal(x.unit_price),'amount':decimal(x.amount)} for x in invoice_rows]
+        for row,original in zip(payload['items'],invoice_rows):
+            row['exact_values']={key:str(getattr(original,key)) if getattr(original,key) is not None else None for key in ('quantity','unit_price','amount')}
         latest_extraction=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id).order_by(desc(ExtractionRun.id)).limit(1))
         payload['extraction_state']={'status':latest_extraction.status,'method':latest_extraction.method} if latest_extraction else {'status':'not_available','method':None}
         metadata=(latest_extraction.extracted_json or {}).get('_ocr') if latest_extraction else None
@@ -173,10 +226,36 @@ def inv_ser(i,db,details=False):
         if metadata:
             # Full text/boxes/candidates stay in extraction_runs, not list APIs.
             payload['ocr']={k:metadata[k] for k in ('requested_pipeline','used_pipeline','fallback','reason','requires_review','confidence_semantics','findings','truncated','coverage_incomplete','confidence','preprocessing','local_ai','tax_verification','verification_report','currency_observation') if k in metadata}
+            payload['ocr']['field_observations']=metadata.get('field_observations',{})
+            tax_result=payload['ocr'].get('tax_verification')
+            from .tax_identity import normalize_identifier
+            identity_key=lambda value:normalize_identifier(value) or str(value or '').strip()
+            recorded_code=(tax_result.get('tax_code') or next((row.get('observed') for row in tax_result.get('comparisons',[])
+                if row.get('field')=='tax_code'),(latest_extraction.extracted_json or {}).get('seller_tax_code'))) if tax_result else None
+            if tax_result and (identity_key(recorded_code)!=identity_key(i.seller_tax_code)
+                    or any(row.get('field')=='name' and row.get('observed')!=i.seller_name
+                           or row.get('field')=='address' and row.get('observed')!=supplemental['seller_address']
+                           for row in tax_result.get('comparisons',[]))):
+                payload['ocr']['tax_verification']={'status':'invalid_or_missing_tax_code','reason':'invoice_identity_changed',
+                    'invoice_authenticity_verified':False,'tax_code':i.seller_tax_code,'source':'Local invoice correction'}
+            if isinstance(metadata.get('tax_identity'),dict):
+                identity=metadata['tax_identity']
+                payload['ocr']['tax_identity']={'state':identity.get('state'),
+                    'roles':{role:{key:observation.get(key) for key in ('state','kind','lookup_eligible')}
+                             for role,observation in identity.get('roles',{}).items()}}
             llm=metadata.get('llm')
             if isinstance(llm,dict):
                 payload['ocr']['llm']={k:llm[k] for k in ('status','provider','approval_reference','data_boundary','attempts','error_type') if k in llm}
                 payload['ocr']['llm'].update(safe_llm_diagnostics(llm))
+        if corrections and metadata:
+            review_metadata={**metadata,'financial_context':invoice_review_context(metadata,supplemental,corrections),
+                             'tax_verification':payload.get('ocr',{}).get('tax_verification')}
+            try:
+                payload.setdefault('ocr',{})['verification_report']=verification_report(db,i,
+                    [{key:getattr(row,key) for key in ('description','unit','quantity','unit_price','amount')} for row in invoice_rows],
+                    review_metadata,'employee')
+            except Exception:
+                payload.setdefault('ocr',{})['verification_report']={'status':'unavailable','reason':'review_reassessment_failed'}
         # Only show findings from the most recent validation run. Older failures
         # remain in validation_results for audit/history; they are not current warnings.
         latest_round=db.scalar(
@@ -247,7 +326,13 @@ def validators(db,i):
     round_no=(latest_round or 0)+1
     db.flush()
     items=db.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id==i.id).order_by(InvoiceItem.line_no)).all()
-    results=validate(i,items)
+    source_run=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id)
+                         .order_by(ExtractionRun.id.desc()).limit(1))
+    source_metadata=(source_run.extracted_json or {}).get('_ocr',{}) if source_run else {}
+    supplemental,corrections=invoice_supplemental(db,i.id,source_metadata)
+    financial_context=invoice_review_context(source_metadata,supplemental,corrections)
+    results=validate(i,items,financial_context=financial_context,
+                     tax_context=source_metadata.get('tax_identity'))
     for code,passed,msg in results:
         db.add(ValidationResult(invoice_id=i.id,validation_round=round_no,rule_code=code,passed=passed,severity='warning',message=msg if not passed else 'OK'))
     i.validation_status='valid' if all(ok for _,ok,_ in results) else 'needs_review'
@@ -273,22 +358,15 @@ class UpdateUser(BaseModel):
         if value is None:raise ValueError('Trường cập nhật không được để trống')
         return value
 def _invoice_input_number(value, key, *, allow_signed=False):
-    number = _storage_decimal(value, key, allow_signed=allow_signed)
-    if number is None:
-        return None
-    # Keep the existing numeric API contract, but decline a manual value that
-    # its float input model would change before reaching the Numeric column.
-    if Decimal(str(float(number))) != number:
-        raise ValueError('Giá trị vượt độ chính xác của API hiện có; không tự làm tròn.')
-    return value
+    return _storage_decimal(value,key,allow_signed=allow_signed)
 
 
 class InvoiceItemInput(BaseModel):
     description:str=Field(min_length=1,max_length=2000)
     unit:str|None=Field(default=None,max_length=30)
-    quantity:float|None=Field(default=None,ge=0,allow_inf_nan=False)
-    unit_price:float|None=Field(default=None,ge=0,allow_inf_nan=False)
-    amount:float|None=Field(default=None,ge=0,allow_inf_nan=False)
+    quantity:Decimal|None=Field(default=None,ge=0,allow_inf_nan=False)
+    unit_price:Decimal|None=Field(default=None,ge=0,allow_inf_nan=False)
+    amount:Decimal|None=Field(default=None,ge=0,allow_inf_nan=False)
     @field_validator('quantity','unit_price','amount',mode='before')
     @classmethod
     def numeric_storage_precision(cls,value,info):
@@ -307,12 +385,15 @@ class UpdateInvoice(BaseModel):
     seller_tax_code:str|None=Field(default=None,max_length=25)
     buyer_name:str|None=Field(default=None,max_length=255)
     buyer_tax_code:str|None=Field(default=None,max_length=25)
-    subtotal:float|None=Field(default=None,allow_inf_nan=False)
-    vat_rate:float|None=Field(default=None,allow_inf_nan=False)
-    vat_amount:float|None=Field(default=None,allow_inf_nan=False)
-    total_amount:float|None=Field(default=None,allow_inf_nan=False)
+    subtotal:Decimal|None=Field(default=None,allow_inf_nan=False)
+    vat_rate:Decimal|None=Field(default=None,allow_inf_nan=False)
+    vat_amount:Decimal|None=Field(default=None,allow_inf_nan=False)
+    total_amount:Decimal|None=Field(default=None,allow_inf_nan=False)
+    seller_address:str|None=Field(default=None,max_length=1000)
+    discount_amount:Decimal|None=Field(default=None,ge=0,allow_inf_nan=False)
+    confirm_extraction:bool=False
     items:list[InvoiceItemInput]|None=None
-    @field_validator('subtotal','vat_rate','vat_amount','total_amount',mode='before')
+    @field_validator('subtotal','vat_rate','vat_amount','total_amount','discount_amount',mode='before')
     @classmethod
     def numeric_storage_precision(cls,value,info):
         return _invoice_input_number(value,info.field_name,allow_signed=True)
@@ -858,7 +939,32 @@ def tax_verification(tax_code:str=Query(min_length=10,max_length=20),user=Depend
 @app.get('/api/v1/invoices/{invoice_id}/tax-verification')
 def invoice_tax_verification(invoice_id:int,db:Session=Depends(db_session),user=Depends(current_user)):
     invoice=invoice_allowed(db,user,invoice_id)
-    return verify_tax_code(invoice.seller_tax_code,invoice.seller_name)
+    run=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==invoice_id).order_by(ExtractionRun.id.desc()).limit(1))
+    original=(run.extracted_json or {}) if run else {}
+    metadata=original.get('_ocr',{})
+    fields=document_identity(run.raw_text or '' if run else '',original,
+        metadata.get('source_format'),tax_evidence=metadata.get('tax_identity'))
+    fields.update(seller_tax_code=invoice.seller_tax_code,seller_name=invoice.seller_name)
+    supplemental,corrections=invoice_supplemental(db,invoice.id,metadata)
+    fields['seller_address']=supplemental['seller_address']
+    if any(row.field_name=='seller_address' for row in corrections):fields['seller_address_complete']=False
+    if run is None:fields.pop('tax_identity',None)
+    if invoice.seller_tax_code != original.get('seller_tax_code'):
+        # A saved, authorized correction is a manual input, not OCR evidence.
+        correction=db.scalar(select(InvoiceCorrection.id).where(InvoiceCorrection.invoice_id==invoice_id,
+            InvoiceCorrection.field_name=='seller_tax_code',InvoiceCorrection.new_value==invoice.seller_tax_code))
+        if correction is not None:fields.pop('tax_identity',None)
+    result=verification_context(fields,refresh=True)
+    if run:
+        history=list(metadata.get('tax_verification_history',[]))
+        prior=metadata.get('tax_verification')
+        if prior:history.append(prior)
+        metadata={**metadata,'tax_verification':{**result,'requested_by':user.id},
+                  'tax_verification_history':history[-20:]}
+        run.extracted_json={**original,'_ocr':metadata}
+    audit(db,user.id,'invoice.tax_refreshed','invoice',invoice_id)
+    db.commit()
+    return result
 
 @app.get('/api/v1/invoices/{invoice_id}/lookups')
 def invoice_lookup_history(invoice_id:int,limit:int=Query(100,ge=1,le=250),offset:int=Query(0,ge=0),db:Session=Depends(db_session),user=Depends(current_user)):
@@ -1130,7 +1236,10 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
                 with db.begin_nested():finance.classify(db,i,extracted_items,user.id)
             except Exception as classification_error:
                 logger.warning('Expense classification unavailable (%s)',type(classification_error).__name__)
-        ocr_metadata['tax_verification'] = await run_in_threadpool(verify_tax_code, i.seller_tax_code, i.seller_name)
+        tax_fields=document_identity(raw,extracted,ext,tax_evidence=ocr_metadata.get('tax_identity'))
+        tax_fields.update(seller_tax_code=i.seller_tax_code,seller_name=i.seller_name)
+        ocr_metadata['tax_verification'] = await run_in_threadpool(verification_context,
+            tax_fields,lookup=verify_tax_code)
         try:
             ocr_metadata['image_fingerprint']=image_fingerprint(data,ext)
             ocr_metadata['verification_report']=verification_report(db,i,extracted_items,ocr_metadata,'employee')
@@ -1193,7 +1302,15 @@ def edit_invoice(invoice_id:int,body:UpdateInvoice,db:Session=Depends(db_session
     if travel.invoice_locked(db,invoice_id):fail('Hóa đơn đã thuộc hồ sơ quyết toán đang kiểm tra hoặc đã duyệt; không sửa dữ liệu gốc',409)
     if i.approval_status not in ('draft','rejected'):fail('Chỉ chỉnh sửa hóa đơn nháp hoặc đã bị từ chối')
     changes=body.model_dump(exclude_unset=True)
+    confirmation=changes.pop('confirm_extraction',False)
+    supplemental,_=invoice_supplemental(db,i.id)
     for key,val in changes.items():
+        if key in ('seller_address','discount_amount'):
+            new_value=str(val) if val is not None else None
+            same=(Decimal(supplemental[key])==val if key=='discount_amount' and supplemental[key] is not None and val is not None else supplemental[key]==new_value)
+            if not same:
+                db.add(InvoiceCorrection(invoice_id=i.id,field_name=key,old_value=supplemental[key],new_value=new_value,corrected_by=user.id))
+            continue
         if key=='items':continue
         if key in ('subtotal','vat_rate','vat_amount','total_amount') and val is not None:
             val=Decimal(str(val))
@@ -1226,13 +1343,24 @@ def edit_invoice(invoice_id:int,body:UpdateInvoice,db:Session=Depends(db_session
             db.delete(item)
     i.is_corrected=True
     if i.approval_status=='rejected':i.approval_status='draft'
-    validators(db,i);audit(db,user.id,'invoice.corrected','invoice',i.id);db.commit();return inv_ser(i,db,True)
+    validators(db,i);audit(db,user.id,'invoice.corrected','invoice',i.id)
+    if confirmation:audit(db,user.id,'invoice.extraction_reviewed','invoice',i.id)
+    db.commit();return inv_ser(i,db,True)
 @app.post('/api/v1/invoices/{invoice_id}/submit')
 def submit_invoice(invoice_id:int,db:Session=Depends(db_session),user=Depends(require_roles('employee'))):
     i=invoice_allowed(db,user,invoice_id)
     i=db.scalar(select(Invoice).where(Invoice.id==i.id).with_for_update().execution_options(populate_existing=True))
     if i.approval_status not in ('draft','rejected'):fail('Chỉ được gửi hóa đơn đang nháp hoặc đã bị từ chối')
     if i.validation_status=='error':fail('Hóa đơn đang lỗi xử lý; cần kiểm tra trước khi gửi')
+    if i.total_amount is None or i.total_amount<0:fail('Cần tổng thanh toán hợp lệ trước khi gửi phê duyệt')
+    if i.document_type=='einvoice' and any(not getattr(i,key) for key in ('invoice_number','invoice_date','seller_tax_code')):
+        fail('Cần số hóa đơn, ngày lập và MST người bán trước khi gửi phê duyệt')
+    if i.document_type=='einvoice':
+        source=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id).order_by(ExtractionRun.id.desc()).limit(1))
+        metadata=(source.extracted_json or {}).get('_ocr',{}) if source else {}
+        required_checks=validate(i,tax_context=metadata.get('tax_identity'))
+        if any(not passed and code in ('INV-NO','DATE','TAX-CODE','TOTAL') for code,passed,_ in required_checks):
+            fail('Thông tin bắt buộc của hóa đơn chưa hợp lệ; cần kiểm tra trước khi gửi')
     i.approval_status='pending';submitted_at=datetime.now(timezone.utc);submission=InvoiceApproval(invoice_id=i.id,action_by=user.id,action='submitted');db.add(submission)
     submission.created_at = submitted_at
     db.flush()
@@ -1274,6 +1402,8 @@ def lookup(invoice_id:int,body:LookupInput,db:Session=Depends(db_session),user=D
     _phase2_write_optional(db,'invoice_lookups',lookup_record.id,{
         'notes':body.note,
         'query_snapshot':{
+            'source':'https://hoadondientu.gdt.gov.vn/',
+            'verification_mode':'user_reported_manual',
             'invoice_number':i.invoice_number,
             'invoice_symbol':i.invoice_symbol,
             'seller_tax_code':i.seller_tax_code,
@@ -2175,7 +2305,8 @@ async def chat_stream(body:ChatInput,request:Request,user=Depends(current_user))
                             pipeline=settings.effective_ocr_pipeline, fallback=settings.ocr_hybrid_fallback,
                             max_pages=settings.ocr_hybrid_max_pages, development_preview=settings.ocr_local_preview_enabled,
                             allow_llm=False)
-                        fields = document_identity(extracted.raw_text, extracted.fields, ext)
+                        fields = document_identity(extracted.raw_text, extracted.fields, ext,
+                            tax_evidence=(extracted.metadata or {}).get('tax_identity'))
                         if (not fields.get('seller_tax_code') and ext!='xml'
                                 and (extracted.metadata or {}).get('used_pipeline') not in ('current',None)):
                             # Recover a missing identifier from a separate local read only;
@@ -2183,9 +2314,11 @@ async def chat_stream(body:ChatInput,request:Request,user=Depends(current_user))
                             try:
                                 recovered=await run_in_threadpool(extract_document,image_bytes,ext,
                                     pipeline='current',fallback=True,allow_llm=False)
-                                alternate=document_identity(recovered.raw_text,recovered.fields,ext)
+                                alternate=document_identity(recovered.raw_text,recovered.fields,ext,
+                                    tax_evidence=(recovered.metadata or {}).get('tax_identity'))
                                 if alternate.get('seller_tax_code'):
                                     fields['seller_tax_code']=alternate['seller_tax_code']
+                                    fields['tax_identity']=alternate['tax_identity']
                                     if not fields.get('seller_name'):
                                         fields['seller_name']=alternate.get('seller_name')
                                     fields['tax_code_ocr_method']=recovered.method

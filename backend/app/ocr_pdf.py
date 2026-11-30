@@ -62,6 +62,16 @@ def _item_text(text):
 def _document_fields(pages, total_pages, findings):
     raw = '\n\f\n'.join(page['raw_text'] for page in pages)
     fields = parser.extract_fields(raw, 'pdf')
+    # Page-local coordinates disambiguate two party columns before generic text
+    # order can associate a buyer's tax label with the seller's numeric cell.
+    for page in pages:
+        words = [(box['polygon'][0][0],box['polygon'][0][1],
+                  box['polygon'][2][0],box['polygon'][2][1],box['text'])
+                 for box in page.get('boxes',[])]
+        parties = parser.spatial_party_fields(words)
+        if parties:
+            fields.update(parties)
+            break
     lines_by_page = [(page['page'], parser._lines(parser.current_document_text(page['raw_text']))) for page in pages]
     final_totals = []
     for number, lines in lines_by_page:
@@ -155,6 +165,8 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
     batch = None
     used_ocr = False
     stopped = False
+    from .tax_identity import recover_tax_regions
+    tax_crop_budget = {'remaining':2,'started':monotonic(),'attempts':0}
 
     def note(code, reason, *, incomplete=True, **details):
         finding = {'code': code, 'reason': reason, 'requires_review': True, **details}
@@ -183,6 +195,7 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                 page = pdf[index]
                 record['size'] = [float(page.rect.width), float(page.rect.height)]
                 embedded = page.get_text() or ''
+                record['text_complete'] = len(embedded.strip())>40 and not page.get_images()
                 if len(embedded.strip()) > 40:
                     text = embedded
                 elif page_texts is not None and index < len(page_texts) and page_texts[index].strip():
@@ -252,6 +265,9 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                              page=index + 1, error_type=type(exc).__name__)
                     if not page_items:
                         page_items = parser._extract_ocr_line_items(_item_text(text))
+                    if prepared is not None and boxes:
+                        record['tax_crop_candidates'] = recover_tax_regions(
+                            prepared,boxes,page=index+1,budget=tax_crop_budget)
                     if not page_items:
                         reader = getattr(parser, 'descriptive_adjustment_items', None)
                         if reader:

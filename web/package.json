@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "vite build",
+    "dev": "node ../backend/tools/mobile_access.mjs --frontend",
+    "build": "node ../backend/tools/mobile_access.mjs --build",
     "preview": "vite preview",
     "test": "node --test",
     "test:mobile": "node tests/mobileResponsive.browser.mjs",

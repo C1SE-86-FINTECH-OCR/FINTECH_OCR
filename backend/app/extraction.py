@@ -34,7 +34,7 @@ if _tesseract_cmd:
 
 
 def money(raw):
-    """Read Vietnamese/English formatted amounts; return float for existing ORM API."""
+    """Read printed money as Decimal; serialization belongs to the API boundary."""
     if raw is None or str(raw).strip() == "":
         return None
     s = re.sub(r"[^\d,.-]", "", str(raw))
@@ -56,7 +56,7 @@ def money(raw):
         value = Decimal(s)
         if not value.is_finite() or value < 0 or value > Decimal("9999999999999999"):
             return None
-        return round(float(value), 2)
+        return value
     except (InvalidOperation, ValueError, OverflowError):
         return None
 
@@ -133,6 +133,9 @@ def _xml_text(data: bytes) -> str:
                 lines.append("Đơn vị bán hàng: " + seller_name)
             if seller_tax:
                 lines.append("Mã số thuế: " + seller_tax)
+            address = node_text(seller_node, "DChi")
+            if address:
+                lines.append("Địa chỉ: " + address)
             break
     for buyer_node in root.iter():
         if _xml_local_tag(buyer_node.tag).lower() == "nmua":
@@ -164,6 +167,38 @@ def _ocr_table_cells(line: str) -> list[str] | None:
     return None
 
 
+def extract_xml_fields(data):
+    """Read the invoice structure directly; no flattened party/tax guessing."""
+    root = _parse_xml(data)
+    def child(parent, tag):
+        return next((n for n in list(parent) if _xml_local_tag(n.tag).lower()==tag.lower()), None) if parent is not None else None
+    def value(parent, tag):
+        node = child(parent,tag)
+        return node.text.strip() if node is not None and node.text and node.text.strip() else None
+    document = root if _xml_local_tag(root.tag).lower()=='dlhdon' else next(
+        (n for n in root.iter() if _xml_local_tag(n.tag).lower()=='dlhdon'), None)
+    fields = {key:None for key in ('invoice_number','invoice_symbol','invoice_date','seller_name',
+        'seller_tax_code','buyer_name','buyer_tax_code','subtotal','vat_amount','vat_rate','total_amount','qr_url','currency')}
+    fields.update(document_type='einvoice' if document is not None else 'unknown', confidence_score=None)
+    if document is None:
+        return fields
+    common, content = child(document,'TTChung'), child(document,'NDHDon')
+    fields['invoice_number'],fields['invoice_symbol'] = value(common,'SHDon'),value(common,'KHHDon')
+    issued = value(common,'NLap')
+    try: fields['invoice_date'] = date.fromisoformat(issued[:10]) if issued else None
+    except ValueError: pass
+    fields['currency'] = value(common,'DVTTe')
+    if fields['currency'] is None:
+        fields.pop('currency')  # Absence must not overwrite the existing DB default.
+    for role,tag in (('seller','NBan'),('buyer','NMua')):
+        party = child(content,tag)
+        fields[role+'_name'],fields[role+'_tax_code'] = value(party,'Ten'),value(party,'MST')
+    payment = child(content,'TToan')
+    for key,tag in (('subtotal','TgTCThue'),('vat_amount','TgTThue'),('total_amount','TgTTTBSo')):
+        fields[key] = _xml_decimal(value(payment,tag),key)
+    return fields
+
+
 def _line_item_header(cells: list[str]) -> dict[str, int] | None:
     labels = [_plain(cell).strip(" :#.;") for cell in cells]
 
@@ -177,7 +212,7 @@ def _line_item_header(cells: list[str]) -> dict[str, int] | None:
     return {
         "description": description,
         "amount": amount,
-        "unit": find_index(("don vi tinh", "dvt", "unit of measure")),
+        "unit": find_index(("don vi tinh", "dvt", "unit of measure", "unit")),
         "quantity": find_index(("so luong", "quantity", "qty", "sl")),
         "unit_price": find_index(("don gia", "unit price", "price")),
     }
@@ -188,12 +223,12 @@ def _is_summary_or_party_line(text: str) -> bool:
     return bool(re.search(
         r"\b(?:subtotal|grand total|total amount|amount due|cong tien hang|tong tien|tong cong|"
         r"tien thue|thue suat|vat amount|tax amount|ma so thue|seller|supplier|buyer|"
-        r"don vi ban hang|ten don vi)\b",
+        r"don vi ban hang|ten don vi|chiet khau|discount|ghi chu|note|cam on|thank you|ky ten|signature|hinh thuc thanh toan)\b",
         plain,
     ))
 
 
-def _ocr_numeric_cell(value: str | None) -> float | None:
+def _ocr_numeric_cell(value: str | None) -> Decimal | None:
     if value is None or not value.strip():
         return None
     return money(value)
@@ -245,6 +280,8 @@ def _extract_ocr_line_items(raw_text: str | None) -> list[dict]:
         amount = _ocr_numeric_cell(cells[amount_index])
         if not description or amount is None:
             continue
+        if re.match(r'^(?:chiet khau|discount|tong cong|subtotal|ghi chu|note)\b',_plain(description)):
+            continue  # Adjustment/notes stay in the original audit evidence.
         if len(description) > 2000:
             continue
         unit = cells[unit_index].strip()[:30] or None if unit_index is not None and unit_index < len(cells) else None
@@ -262,6 +299,21 @@ def _extract_ocr_line_items(raw_text: str | None) -> list[dict]:
             "unit_price": unit_price,
             "amount": Decimal(str(amount)),
         })
+    if not result and classify('png',raw_text) == 'bill':
+        active = False
+        for line in raw_text.splitlines():
+            plain = _plain(line)
+            if re.search(r'\b(?:ngay|date)\b',plain):
+                active = True
+                continue
+            if _is_summary_or_party_line(line) or re.match(r'^(?:tien khach|tien thua|giam|discount|ghi chu|note)',plain):
+                active = False
+            match = re.fullmatch(r'(.+?)\s+(\d+(?:[.,]\d+)*)',line.strip())
+            if active and match and re.search(r'[a-z]',_plain(match[1])):
+                amount = _decimal_money(match[2])
+                if amount is not None and not re.search(r'[:()]',match[1]):
+                    result.append({'line_no':len(result)+1,'description':match[1].strip(),
+                        'unit':None,'quantity':None,'unit_price':None,'amount':amount})
     return result
 
 
@@ -297,6 +349,17 @@ def extract_line_items(data: bytes, ext: str, raw_text: str | None = None) -> li
     """
     extension = ext.lower().lstrip(".")
     if extension in ("jpg", "jpeg", "png", "pdf"):
+        if re.search(r'<eInvoice\s*>',raw_text or '',re.I):
+            result=[]
+            for block in re.findall(r'<Item\s*>(.*?)</Item\s*>',raw_text,re.I|re.S):
+                def tag(name):
+                    matches=set(re.findall(r'<'+name+r'\s*>([^<>\n]+)</'+name+r'\s*>',block,re.I))
+                    return next(iter(matches)).strip() if len(matches)==1 else None
+                description=tag('ItemName');amount=_decimal_money(tag('Amount'))
+                if description and amount is not None:
+                    result.append({'line_no':len(result)+1,'description':description,'unit':tag('Unit'),
+                        'quantity':_spatial_quantity(tag('Quantity') or ''),'unit_price':_decimal_money(tag('UnitPrice')),'amount':amount})
+            if result:return result
         return _extract_ocr_line_items(raw_text)
     if extension != "xml":
         return []
@@ -319,25 +382,34 @@ def extract_line_items(data: bytes, ext: str, raw_text: str | None = None) -> li
             continue
         description = child_text(detail, "THHDVu")
         raw_amount = child_text(detail, "ThTien")
-        amount = money(raw_amount)
+        amount = _xml_decimal(raw_amount, 'amount')
         # A row without both identifying text and an explicit amount is not a
         # valid persisted invoice item; never synthesize a line from totals.
         if not description or amount is None:
             continue
+        if re.match(r'^(?:chiet khau|discount|tong cong|subtotal|ghi chu|note)\b',_plain(description)):
+            continue
         result.append({
             "line_no": len(result) + 1,
             "description": description[:2000],
-            "unit": None,
-            "quantity": None,
-            "unit_price": None,
+            "unit": child_text(detail, "DVTinh"),
+            "quantity": _xml_decimal(child_text(detail, "SLuong"), 'quantity', quantity=True),
+            "unit_price": _xml_decimal(child_text(detail, "DGia"), 'unit_price'),
             "amount": Decimal(str(amount)),
         })
+        for key,tag in (('vat_rate','TSuat'),('vat_amount','TThue')):
+            literal = child_text(detail,tag)
+            if literal is not None:
+                result[-1][key] = _xml_decimal(literal.rstrip('%'),key)
     return result
 
 
 def _prepare_image(image):
     from PIL import Image, ImageOps
-    image = ImageOps.exif_transpose(image).convert("RGB")
+    if image.info.get('fintech_prepared'):
+        return image.copy()
+    from .ocr_preprocessing import preprocess
+    image, _ = preprocess(image)
     image.load()
     if image.width * image.height > 30_000_000:
         raise ValueError("Ảnh quá lớn để xử lý OCR (trên 30 MP)")
@@ -350,6 +422,7 @@ def _prepare_image(image):
             (round(image.width * scale), round(image.height * scale)),
             Image.Resampling.LANCZOS,
         )
+    image.info['fintech_prepared'] = True
     return image
 
 
@@ -474,7 +547,7 @@ def _financial_row_kind(label: str) -> str | None:
     """Identify labels; don't assume all Vietnamese invoices share a layout."""
     s = re.sub(r"[^a-z0-9 ]", " ", _plain(label))
     s = " ".join(s.split())
-    if any(t in s for t in ("tong tien thanh toan", "tong thanh toan", "grand total", "total amount")):
+    if re.search(r'tong (?:cong )?(?:tien )?(?:phai )?thanh toan',s) or any(t in s for t in ("grand total", "total amount")):
         return "total_amount"
     if any(t in s for t in ("thue suat", "vat rate", "so tien viet bang", "bang chu")):
         return None
@@ -699,6 +772,8 @@ def classify(ext: str, text: str) -> str:
         return "einvoice"
     if any(x in low for x in ("hoa don ban le", "bill", "receipt", "phieu thu")):
         return "bill"
+    if re.search(r'(?m)^\s*(?:phieu thanh toan|hoa don ban hang)\s*(?:$|[:#])',low):
+        return "bill"
     return "unknown"
 
 
@@ -710,8 +785,8 @@ def _lines(raw: str):
 
 def _get_date(lines) -> date | None:
     # Prefer the heading date over "Ngày chuyển đổi" / signing dates below tables.
-    for original, plain in lines[:24]:
-        if "chuyen doi" in plain or "ky ngay" in plain:
+    for original, plain in lines:
+        if re.search(r'chuyen doi|ky ngay|thanh toan|han thanh toan|due date|payment date|dieu chinh cho|thay the cho|hoa don goc', plain):
             continue
         if not re.search(r"\b(?:ngay|x?gay|date|issued)\b", plain):
             continue
@@ -737,10 +812,15 @@ def _get_date(lines) -> date | None:
 
 
 def _invoice_number(lines) -> str | None:
-    for original, plain in lines[:20]:
+    for index,(_original,plain) in enumerate(lines[:-1]):
+        if re.fullmatch(r'(?:so(?: hoa don)?|invoice (?:no\.?|number))\s*[:;.#]?',plain):
+            following=lines[index+1][0].strip()
+            if re.fullmatch(r'[0-9]{4,16}',following):
+                return following
+    for original, plain in lines:
         # Explicit invoice numbers take precedence over "Mẫu số"/"Ký hiệu".
         for pattern in (
-            r"(?:^|\s)(?:so\s+hoa\s+don|so\s+hdon|invoice\s*(?:no\.?|number))\s*[:;.#]?\s*([a-z0-9/-]{4,32})\b",
+            r"(?:^|\s)(?:so\s+hoa\s+don|so\s+hdon|so\s+bill|receipt\s*(?:no\.?|number)|invoice\s*(?:no\.?|number))\s*[:;.#]?\s*([a-z0-9/-]{4,32})\b",
             r"(?:^|\s)so\s*[:;.]\s*([0-9oOilI]{4,16})\b",
         ):
             m = re.search(pattern, plain)
@@ -754,55 +834,92 @@ def _invoice_number(lines) -> str | None:
     return None
 
 
-def _seller_and_tax(lines) -> tuple[str | None, str | None]:
-    seller = None
-    seller_index = None
-    buyer_index = len(lines)
-    for idx, (original, plain) in enumerate(lines[:40]):
-        if re.search(r"\b(?:nguoi mua|don vi mua|ten don vi|buyer)\b", plain):
-            buyer_index = idx
-            break
-    for idx, (original, plain) in enumerate(lines[:buyer_index]):
-        m = re.search(r"\b(?:don|ben|d[a-z]{2,4})\s+vi\s+ban\s+hang\s*[:;]?\s*(.{4,120})$", plain)
-        if m:
-            # Take original string after matching label length, preserving accents.
-            tail = original[len(original) - len(m[1]):].strip(" :;.,")
-            if re.search(r"[A-Za-zÀ-ỹ]", tail):
-                seller, seller_index = tail[:150], idx
+def _party_fields(lines):
+    """Associate labels within party regions; never use the first MST by default.
+
+    Explicit same-line seller/buyer labels split regions before tax matching.
+    Unlabelled tax codes are usable only inside an identified party region.
+    """
+    from .invoice_financials import party_value_kind
+    result = {'seller_name': None, 'seller_tax_code': None,
+              'buyer_name': None, 'buyer_tax_code': None}
+    active = None
+    pending_name = False
+    values = {key: set() for key in result}
+    seller_label = r'(?:don\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|cua hang|seller(?: name)?|supplier)'
+    buyer_label = r'(?:ten don vi mua hang|don\s*v[ij]\s*mua\s*hang|(?:ten |ho ten )?nguoi mua(?: hang)?|buyer(?: name| company)?)'
+    role_re = re.compile(r'\b(' + seller_label + '|' + buyer_label + r')\s*[:;]?', re.I)
+    def name_ok(text):
+        plain = _plain(text)
+        return (len(text.strip()) >= 3 and plain.strip() not in ('hang','bang','ban','mua','nguoi','ten','bảng','bằng') and bool(re.search(r'[a-z]', plain)) and not re.search(r'[()]',text)
+                and party_value_kind(text) in (None, 'name_candidate')
+                and not re.search(r'\b(?:ngay|date|mst|m s t|ma so thue|tax code|tax id|dia chi|address|ngan hang|bank|hoa don|invoice|phieu thanh toan|receipt|payment|ghi chu|note|tong|total|so bill)\b', plain))
+    for original, plain in lines:
+        # Signatures delimit party data; they are never name labels.
+        if (re.fullmatch(r'[. |]*(?:nguoi (?:ban|mua)(?: hang)?\s*){1,2}[. |]*',plain)
+                or re.match(r'^[. |]*nguoi (?:ban|mua)\b',plain) and ':' not in plain and not re.search(r'cong ty|company|khach',plain)):
+            active,pending_name=None,False
+            continue
+        if re.search(r'^(?:stt|description|ten hang|cong tien|subtotal|tong tien|total|so tien bang chu)\b', plain):
+            active, pending_name = None, False
+        labels = [] if re.match(r'^(?:tax code|ma so thue|mst|buyer tax code)\b',plain) else list(role_re.finditer(plain))
+        segments = []
+        if labels:
+            for i, label in enumerate(labels):
+                active = 'buyer' if re.fullmatch(buyer_label, label[1]) else 'seller'
+                end = labels[i+1].start() if i+1 < len(labels) else len(original)
+                segments.append((active, original[label.end():end].strip(' :;'), True))
+        else:
+            segments.append((active, original, False))
+        for role, segment, labelled in segments:
+            folded = _plain(segment)
+            # An isolated "Ten don vi" belongs to the current labelled region.
+            candidate = re.sub(r'^(?:ten don vi|company name)\s*[:;]\s*', '', segment, flags=re.I)
+            if _plain(segment).startswith('ten don vi:'):
+                candidate = segment.split(':', 1)[1].strip()
+            if role and name_ok(candidate) and (labelled or pending_name or re.match(r'^(?:ten don vi|company name)', _plain(segment))):
+                values[role+'_name'].add(candidate.strip())
+                pending_name = False
+            elif labelled:
+                pending_name = not segment.strip()
+    for key, candidates in values.items():
+        if len(candidates) == 1:
+            result[key] = next(iter(candidates))
+    # Retail seller names may be unlabelled, but only in a short document header.
+    # Reject headings, labels, financial text and notes through the same gate.
+    if not result['seller_name'] and any(re.search(r'hoa don|invoice|phieu thanh toan|receipt',p) for _,p in lines[:12]):
+        header = []
+        for original, plain in lines[:12]:
+            if re.search(r'\b(?:ngay|date|so bill|so hoa don|invoice no|ma so thue|tax code|buyer)\b', plain):
                 break
-        m = re.search(r"\b(?:seller|supplier)\s*[:;]\s*(.{4,120})$", plain)
-        if m:
-            seller = original[len(original) - len(m[1]):].strip(" :;.,")[:150]
-            seller_index = idx
-            break
-    tax_codes = []
-    for idx, (_original, plain) in enumerate(lines[: max(40, buyer_index)]):
-        match = re.search(r"\b(?:ma\s+so\s+thue|mst|tax\s*code)\s*[:;]?\s*(\d{10}(?:-?\d{3})?)\b", plain)
-        if match:
-            tax_codes.append((idx, match[1]))
-    tax = None
-    if seller_index is not None:
-        for idx, code in tax_codes:
-            if seller_index < idx < buyer_index and idx <= seller_index + 8:
-                tax = code
-                break
-    if tax is None:
-        for idx, code in tax_codes:
-            if idx < buyer_index:
-                tax = code
-                break
-    return seller, tax
+            if name_ok(original) and not re.search(r'[:()]|\d', original) and not plain.startswith(('mau test','mau kiem thu')):
+                header.append(original)
+        companies=[name for name in header if re.match(r'^(?:cong ty|cty|company|corporation)\b',_plain(name))]
+        if len(companies)==1:result['seller_name']=companies[0]
+        elif len(header) == 1:result['seller_name'] = header[0]
+    # One identifier parser for text, layout, upload and chat. Legacy name
+    # heuristics cannot choose or overwrite a taxpayer number.
+    from .tax_identity import tax_identity
+    identity = tax_identity('\n'.join(original for original,_ in lines))
+    for role in ('seller','buyer'):
+        result[role+'_tax_code'] = identity['roles'][role]['value']
+    return result
 
 
-def _amount_and_vat(lines) -> tuple[float | None, float | None]:
+def _seller_and_tax(lines):
+    fields = _party_fields(lines)
+    return fields['seller_name'], fields['seller_tax_code']
+
+
+def _amount_and_vat(lines) -> tuple[Decimal | None, Decimal | None]:
     total = None
     vat = None
-    for _original, plain in lines:
+    for _original, plain in _linked_amount_lines(lines):
         if vat is None:
             m = re.search(r"\b(?:thue\s+suat(?:\s+gtgt)?|vat\s*rate)\s*[:;]?\s*(\d{1,2}(?:[.,]\d+)?)\s*%", plain)
             if m:
                 try:
-                    v = float(m[1].replace(",", "."))
+                    v = Decimal(m[1].replace(",", "."))
                     if 0 <= v <= 30:
                         vat = v
                 except ValueError:
@@ -810,12 +927,26 @@ def _amount_and_vat(lines) -> tuple[float | None, float | None]:
         if total is not None:
             continue
         m = re.search(
-            r"\b(?:tong\s+(?:tien\s+)?(?:thanh\s+toan|cong\s+thanh\s+toan)|tong\s+cong(?:\s+tien)?|tong\s+tien\s+phai\s+thanh\s+toan|total\s+amount|amount\s+due|grand\s+total|total)\s*[:;]?\s*([0-9][0-9.,]{3,20})\b",
+            r"\b(?:tong\s+(?:cong\s+)?(?:tien\s+)?(?:phai\s+)?thanh\s+toan|tong\s+cong(?:\s+tien)?|total\s+amount|amount\s+due|grand\s+total|total)\s*[:;]?\s*([0-9][0-9.,]{0,20})\b",
             plain,
         )
         if m:
             total = money(m[1])
     return total, vat
+
+
+def _linked_amount_lines(lines):
+    """Join a financial label to the immediately following numeric-only line."""
+    result = []
+    for i,(original,plain) in enumerate(lines):
+        if i+1<len(lines) and (_financial_row_kind(original) or re.search(r'thue\s+suat|vat\s*rate',plain)):
+            following = lines[i+1][0]
+            if (_decimal_money(following) is not None or
+                    re.search(r'thue\s+suat|vat\s*rate',plain) and re.fullmatch(r'\d{1,2}(?:[.,]\d+)?\s*%',following)):
+                original += ' '+following
+                plain = _plain(original)
+        result.append((original,plain))
+    return result
 
 
 
@@ -833,53 +964,18 @@ def _invoice_symbol(lines) -> str | None:
     return None
 
 
-def _buyer_and_tax(lines) -> tuple[str | None, str | None]:
-    """Extract buyer fields inside the buyer block, not from seller fields."""
-    start = None
-    for idx, (_original, plain) in enumerate(lines[:60]):
-        if re.search(r"\b(?:ho\s+ten\s+nguoi\s+mua\s+hang|ten\s+don\s+vi|don\s+vi\s+mua\s+hang|buyer(?:\s+name)?)\s*[:;]", plain):
-            start = idx
-            break
-    if start is None:
-        return None, None
-    end = min(len(lines), start + 18)
-    for idx in range(start + 1, end):
-        if re.search(r"\b(?:stt|cong\s+tien\s+hang|thue\s+suat|tong\s+tien\s+thanh\s+toan)\b", lines[idx][1]):
-            end = idx
-            break
-    company = None
-    person = None
-    tax = None
-    for original, plain in lines[start:end]:
-        company_match = re.search(
-            r"\b(?:ten\s+don\s+vi|don\s+vi\s+mua\s+hang|buyer\s+name|buyer\s+company)\s*[:;]\s*(.{3,140})$",
-            plain,
-        )
-        person_match = re.search(
-            r"\b(?:ho\s+ten\s+nguoi\s+mua\s+hang|buyer)\s*[:;]\s*(.{3,140})$",
-            plain,
-        )
-        if company_match:
-            company = original[-len(company_match[1]):].strip(' :;.,')[:150]
-        elif person_match and person is None:
-            person = original[-len(person_match[1]):].strip(' :;.,')[:150]
-        if tax is None:
-            tax_match = re.search(
-                r"\b(?:ma\s+so\s+thue|mst|buyer\s+tax\s+code|tax\s+code)\s*[:;]?\s*(\d{10}(?:-?\d{3})?)\b",
-                plain,
-            )
-            if tax_match:
-                tax = tax_match[1]
-    return company or person, tax
+def _buyer_and_tax(lines):
+    fields = _party_fields(lines)
+    return fields['buyer_name'], fields['buyer_tax_code']
 
 
-def _financial_amounts(lines) -> tuple[float | None, float | None]:
+def _financial_amounts(lines) -> tuple[Decimal | None, Decimal | None]:
     """Read explicitly labelled subtotal and VAT paid; no automatic guessing."""
     subtotal = vat_amount = None
-    for _original, plain in lines:
+    for _original, plain in _linked_amount_lines(lines):
         for field, pattern in (
-            ("subtotal", r"\b(?:cong\s+tien\s+hang|tien\s+hang\s+truoc\s+thue|subtotal|tien\s+truoc\s+thue)\s*[:;]?\s*([0-9][0-9.,]{2,20})\b"),
-            ("vat", r"\b(?:tien\s+thue\s+gtgt|tien\s+thue\s+vat|vat\s+amount|tong\s+tien\s+thue)\s*[:;]?\s*([0-9][0-9.,]{2,20})\b"),
+            ("subtotal", r"\b(?:(?:cong|tong)\s*tien\s*hang(?:\s*\((?:chua vat|tam tinh)\))?|tien\s+hang\s+truoc\s+thue|subtotal|tien\s+truoc\s+thue)\s*[:;]?\s*([0-9][0-9.,]{0,20})\b"),
+            ("vat", r"\b(?:tien\s+thue\s+gtgt|tien\s+thue\s+vat|vat\s+amount|tong\s+tien\s+thue)\s*[:;]?\s*([0-9][0-9.,]{0,20})\b"),
         ):
             match = re.search(pattern, plain)
             if match:
@@ -901,13 +997,14 @@ def _qr_url(raw: str) -> str | None:
 
 
 def extract_fields(raw: str, ext: str) -> dict:
-    lines = _lines(raw or "")
+    lines = _lines(current_document_text(raw or ""))
     number = _invoice_number(lines)
     issued = _get_date(lines)
-    seller, seller_tax = _seller_and_tax(lines)
+    parties = _party_fields(lines)
+    seller, seller_tax = parties['seller_name'],parties['seller_tax_code']
     total, vat_rate = _amount_and_vat(lines)
     subtotal, vat_amount = _financial_amounts(lines)
-    buyer, buyer_tax = _buyer_and_tax(lines)
+    buyer, buyer_tax = parties['buyer_name'],parties['buyer_tax_code']
     fields = {
         "invoice_number": number,
         "invoice_symbol": _invoice_symbol(lines),
@@ -923,65 +1020,72 @@ def extract_fields(raw: str, ext: str) -> dict:
         "qr_url": _qr_url(raw or ""),
         "document_type": classify(ext, raw or ""),
     }
+    # A screenshot of XML is still OCR: accept only explicitly paired tags,
+    # never infer missing tags/characters or pretend it was native XML.
+    if re.search(r'<eInvoice\s*>',raw or '',re.I):
+        tags={'invoice_number':'InvoiceNo','invoice_symbol':'InvoiceSeries','invoice_date':'InvoiceDate',
+              'seller_name':'SellerName','buyer_name':'BuyerName','seller_tax_code':'SellerTaxCode',
+              'buyer_tax_code':'BuyerTaxCode','subtotal':'SubTotal','vat_amount':'VatAmount',
+              'vat_rate':'VatRate','total_amount':'GrandTotal'}
+        for key,tag in tags.items():
+            values=set(re.findall(r'<'+tag+r'\s*>([^<>\n]+)</'+tag+r'\s*>',raw,re.I))
+            if len(values)!=1 or fields.get(key) is not None:continue
+            literal=next(iter(values)).strip()
+            if key=='invoice_date':
+                try:literal=date.fromisoformat(literal)
+                except ValueError:continue
+            elif key in ('subtotal','vat_amount','vat_rate','total_amount'):
+                literal=_decimal_money(literal)
+            elif key.endswith('_tax_code'):
+                from .tax_identity import normalize_identifier
+                literal=normalize_identifier(literal)
+            fields[key]=literal
+        if fields['invoice_number'] and fields['total_amount'] is not None:fields['document_type']='einvoice'
     # Not a calibrated AI/OCR probability, only a ratio of five populated fields.
     essential = ("invoice_number", "invoice_date", "seller_name", "seller_tax_code", "total_amount")
     fields["confidence_score"] = round(sum(fields[k] is not None for k in essential) / 5, 2)
     return fields
 
 
-def validate(invoice, items=None) -> list[tuple[str, bool, str]]:
+def validate(invoice, items=None, *, financial_context=None, tax_context=None):
+    """Document-aware required fields plus the shared evidence-based arithmetic."""
+    from .invoice_financials import arithmetic_rules, decimal
+    from .tax_identity import normalize_identifier
+    kind = getattr(invoice, 'document_type', 'unknown')
+    vat_invoice = kind == 'einvoice'
     tests = []
-    tests.append(("INV-NO", bool(invoice.invoice_number), "Thiếu số hóa đơn"))
-    tests.append(("DATE", bool(invoice.invoice_date), "Thiếu ngày lập hóa đơn"))
-    tax = (invoice.seller_tax_code or "").replace("-", "")
-    tests.append((
-        "TAX-CODE",
-        bool(re.fullmatch(r"\d{10}(?:\d{3})?", tax)),
-        "Thiếu hoặc sai định dạng mã số thuế người bán",
-    ))
-    tests.append((
-        "TOTAL",
-        invoice.total_amount is not None and float(invoice.total_amount) >= 0,
-        "Thiếu tổng tiền thanh toán",
-    ))
-    buyer_tax = (getattr(invoice, "buyer_tax_code", None) or "").replace("-", "")
-    tests.append((
-        "BUYER-TAX", bool(re.fullmatch(r"\d{10}(?:\d{3})?", buyer_tax)),
-        "Thiếu hoặc sai định dạng mã số thuế người mua",
-    ))
-    subtotal = getattr(invoice, "subtotal", None)
-    vat_amount = getattr(invoice, "vat_amount", None)
-    rate = getattr(invoice, "vat_rate", None)
-    rate_value = Decimal(str(rate)) if rate is not None else None
-    if rate_value is not None:
-        supported_rates = {Decimal("0"), Decimal("5"), Decimal("8"), Decimal("10")}
-        rate_valid = rate_value.is_finite() and rate_value in supported_rates
-        tests.append((
-            "VAT-RATE",
-            rate_valid,
-            "VAT rate must be one of 0, 5, 8 or 10 percent",
-        ))
-    if subtotal is not None and vat_amount is not None and invoice.total_amount is not None:
-        # Absolute tolerance for VND values; does not certify legal validity.
-        valid = abs(Decimal(str(subtotal)) + Decimal(str(vat_amount)) - Decimal(str(invoice.total_amount))) < 2
-        tests.append(("ARITH", valid, "Tổng tiền không bằng tiền trước thuế + VAT"))
-    if subtotal is not None and vat_amount is not None and rate_value is not None:
-        if rate_value.is_finite():
-            expected = Decimal(str(subtotal)) * rate_value / 100
-            valid = abs(expected - Decimal(str(vat_amount))) < 2
-        else:
-            valid = False
-        tests.append(("VAT-ARITH", valid, "Tiền VAT không khớp thuế suất trên tiền trước thuế (hóa đơn một thuế suất)"))
-    if items is not None:
-        amounts = [getattr(item, "amount", item.get("amount") if isinstance(item, dict) else None) for item in items]
-        if not items or subtotal is None or any(amount is None for amount in amounts):
-            valid = False
-        else:
-            item_total = sum((Decimal(str(amount)) for amount in amounts), Decimal("0"))
-            valid = abs(item_total - Decimal(str(subtotal))) < 2
-        tests.append(("ITEM-SUM", valid, "Tổng các dòng hàng không khớp tiền trước thuế"))
-    else:
-        tests.append(("ITEM-SUM", False, "Thiếu danh sách dòng hàng để đối chiếu tiền trước thuế"))
+    if vat_invoice or invoice.invoice_number:
+        tests.append(('INV-NO', bool(invoice.invoice_number), 'Thiếu số hóa đơn'))
+    if kind != 'bill' or invoice.invoice_date:
+        tests.append(('DATE', bool(invoice.invoice_date), 'Thiếu ngày lập hóa đơn'))
+    for key,code in (('seller_tax_code','TAX-CODE'),('buyer_tax_code','BUYER-TAX')):
+        tax = getattr(invoice,key,None)
+        if tax is not None or (vat_invoice and key=='seller_tax_code'):
+            observation=(tax_context or {}).get('roles',{}).get(key.split('_')[0],{})
+            personal=(observation.get('state')=='extracted' and observation.get('kind')=='personal_identifier'
+                      and observation.get('value')==tax and bool(re.fullmatch(r'\d{12}',tax or '')))
+            tests.append((code,personal or normalize_identifier(tax) is not None,
+                          'Thiếu hoặc sai định dạng mã số thuế đã nhận diện'))
+    total = decimal(invoice.total_amount)
+    tests.append(('TOTAL', total is not None and total >= 0, 'Thiếu hoặc sai tổng thanh toán'))
+    if kind == 'unknown':
+        tests.append(('DOCUMENT-TYPE',False,'Chưa xác định được loại chứng từ'))
+    fields = {key:getattr(invoice,key,None) for key in
+              ('subtotal','vat_amount','vat_rate','total_amount','document_type','currency')}
+    fields['currency'] = fields['currency'] or 'VND'
+    rows = [{key:(item.get(key) if isinstance(item,dict) else getattr(item,key,None))
+             for key in ('description','quantity','unit_price','amount')} for item in (items or [])]
+    context = dict(financial_context or {})
+    if context.get('item_table_observed') and not rows:
+        tests.append(('ITEM-EVIDENCE',False,'Có bảng hàng hóa trên chứng từ nhưng chưa đọc được dòng hàng; cần kiểm tra.'))
+    if context.get('seller_label_observed') and not getattr(invoice,'seller_name',None):
+        tests.append(('SELLER-EVIDENCE',False,'Có vùng người bán/cửa hàng nhưng chưa đọc được tên; cần kiểm tra.'))
+    # Without source evidence, a discrepancy stays a discrepancy. Never infer a
+    # discount from the difference between total and subtotal.
+    checks = arithmetic_rules(fields,rows,context)
+    if kind == 'bill' and fields['subtotal'] is None and fields['vat_amount'] is None:
+        checks = [check for check in checks if check[0] not in ('ITEM-SUM','VAT-ARITH','ARITH','ARITH-EVIDENCE')]
+    tests.extend(checks)
     return tests
 
 
@@ -1201,12 +1305,14 @@ def _recover_total_from_image(image) -> Decimal | None:
 
 def _spatial_lines(words) -> list[list[tuple[float, float, float, float, str]]]:
     """Cluster OCR/PDF words into visual rows using their bounding boxes."""
-    ordered = sorted(words, key=lambda word: (word[1], word[0]))
+    from statistics import median
+    ordered = sorted(words, key=lambda word: ((word[1]+word[3])/2, word[0]))
     rows: list[list[tuple[float, float, float, float, str]]] = []
     for word in ordered:
-        if not word[4] or not str(word[4]).strip():
+        if not word[4] or not str(word[4]).strip(' |_'):
             continue
-        if rows and abs(word[1] - sum(item[1] for item in rows[-1]) / len(rows[-1])) <= max(2.5, (word[3] - word[1]) * 0.32):
+        center=(word[1]+word[3])/2
+        if rows and abs(center-median((w[1]+w[3])/2 for w in rows[-1])) <= max(2.5,median([word[3]-word[1],*[w[3]-w[1] for w in rows[-1]]])*.55):
             rows[-1].append(word)
         else:
             rows.append([word])
@@ -1223,3 +1329,254 @@ def _tesseract_word_boxes(image, psm=6) -> list[tuple[float, float, float, float
          float(data["top"][i] + data["height"][i]), str(data["text"][i]))
         for i in range(len(data.get("text", []))) if str(data["text"][i]).strip()
     ]
+
+
+def _extract_spatial_table_items(words, column_edges=None, cell_reader=None):
+    """Map printed cells to header-defined columns, without arithmetic inference."""
+    rows = _spatial_lines(words)
+    anchors, result, pending = None, [], []
+    header_parts={};header_y=None
+    for row_index,row in enumerate(rows):
+        text = ' '.join(str(w[4]) for w in row)
+        plain = _plain(text)
+        if _is_summary_or_party_line(text):
+            if anchors:
+                break
+            continue
+        # Headers can span two visual lines. Keep column origins, not offsets
+        # in flattened text; grid borders are unnecessary.
+        detected = {}
+        for i, word in enumerate(row):
+            token = _plain(str(word[4])).strip(' .():')
+            following = _plain(str(row[i+1][4])).strip(' .():') if i+1 < len(row) else ''
+            if following not in ('luong','gia','vi','tien'):
+                wanted={'so':('luong',),'don':('gia','vi'),'thanh':('tien',)}.get(token,())
+                below=[w for next_row in rows[max(0,row_index-2):row_index+3] if next_row is not row for w in next_row
+                       if abs((w[0]+w[2]-word[0]-word[2])/2)<max((word[2]-word[0])*2,80)
+                       and abs(w[1]-word[1])<3*(word[3]-word[1])]
+                vertical=next((_plain(str(w[4])).strip(' .():') for w in below if _plain(str(w[4])).strip(' .():') in wanted),None)
+                if vertical:following=vertical
+            key = None
+            compact=re.sub(r'\W','',token)
+            if compact.startswith('tenhang') or token in ('description','product','dien') or token == 'ten' or token=='hang' and following.startswith('hoa'): key = 'description'
+            elif token in ('stt','no'): key = 'line_no'
+            elif compact.startswith('donvi') or token in ('dvt','đvt') or token == 'unit' and following != 'price' or token=='don' and following=='vi': key = 'unit'
+            elif compact=='soluong' or token in ('sl','qty','quantity') or token == 'so' and (following.startswith('luong') or bool(header_parts.get('unit_price') and header_parts.get('amount'))): key = 'quantity'
+            elif compact=='dongia' or token == 'unit' and following == 'price' or token == 'don' and following == 'gia': key = 'unit_price'
+            elif compact=='thanhtien' or token == 'amount' or token == 'thanh' and following == 'tien': key = 'amount'
+            if key:
+                detected[key] = (word[0], word[2])
+        data_row=any(re.search(r'\d[.,]\d|^\d{4,}$',str(w[4])) for w in row)
+        if detected and not data_row:
+            y=min(w[1] for w in row)
+            if header_y is not None and y-header_y>max(20,3*max(w[3]-w[1] for w in row)):
+                header_parts={}
+            header_parts.update(detected)
+            header_y=y
+        if 'description' in header_parts and 'amount' in header_parts and detected and not data_row:
+            anchors = dict(header_parts)
+            pending = []
+            continue
+        if anchors and detected and not any(re.search(r'\d', str(w[4])) for w in row):
+            anchors.update(detected)
+            continue
+        if not anchors or 'amount' not in anchors:
+            continue
+        ordered = sorted(anchors, key=lambda k: anchors[k][0])
+        bounds = [(anchors[a][1]+anchors[b][0])/2 for a,b in zip(ordered,ordered[1:])]
+        if column_edges:
+            slots={key:sum((anchors[key][0]+anchors[key][1])/2>edge for edge in column_edges) for key in ordered}
+            if len(set(slots.values()))==len(ordered):
+                bounds=[next((edge for edge in column_edges if sum(anchors[a])/2<edge<sum(anchors[b])/2),bound)
+                        for a,b,bound in zip(ordered,ordered[1:],bounds)]
+        cells = {key: [] for key in ordered}
+        for word in row:
+            center = (word[0]+word[2])/2
+            slot = sum(center > boundary for boundary in bounds)
+            key = ordered[slot]
+            if key == 'line_no' and not re.fullmatch(r'\d+[.)]?',str(word[4])):
+                key = 'description'
+            cells[key].append(str(word[4]))
+        cells = {key:' '.join(value).strip(' |') for key,value in cells.items()}
+        bounded=bool(column_edges) and all(any(abs(bound-edge)<2 for edge in column_edges) for bound in bounds)
+        if cell_reader and bounded and cells.get('description') and any(re.search(r'\d',cells.get(k,'')) for k in ('line_no','quantity','unit_price','amount')):
+            y0=min(w[1] for w in row);y1=max(w[3] for w in row)
+            for index,key in enumerate(ordered):
+                if key=='line_no':continue
+                left=bounds[index-1] if index else min(w[0] for w in row)-4
+                right=bounds[index] if index<len(bounds) else max(w[2] for w in row)+4
+                literal=cell_reader((left,y0-4,right,y1+4),key)
+                if literal:
+                    literal=literal.strip(' |')
+                    numeric=key in ('quantity','unit_price','amount')
+                    valid=(_spatial_quantity(literal) if key=='quantity' else _decimal_money(literal)) is not None if numeric else True
+                    existing=(_spatial_quantity(cells[key]) if key=='quantity' else _decimal_money(cells[key])) if numeric else None
+                    proposed=(_spatial_quantity(literal) if key=='quantity' else _decimal_money(literal)) if numeric else None
+                    if numeric and valid and existing is not None and existing!=proposed:
+                        confirmation=cell_reader((left,y0-4,right,y1+4),key+':confirm')
+                        confirmed=(_spatial_quantity(confirmation or '') if key=='quantity' else _decimal_money(confirmation))
+                        if confirmed==proposed and len(re.sub(r'\D','',literal))>=len(re.sub(r'\D','',cells[key])):cells[key]=literal
+                        else:cells[key]=''
+                    elif valid and (numeric or len(re.sub(r'\W','',literal))>=len(re.sub(r'\W','',cells[key]))*.8) and (numeric or key!='unit' or not re.fullmatch(r'[^\W\d_]+',cells[key],re.U) or _plain(cells[key])==_plain(literal)):
+                        cells[key]=literal
+        description = cells.get('description','').strip(' |_:;=—-.')
+        if cells.get('unit'):cells['unit']=cells['unit'].strip(' |_:;=—-.')
+        amount = _decimal_money(cells.get('amount'))
+        if amount is not None and description and re.search(r'[a-z]',_plain(description)):
+            if pending:
+                description = ' '.join([*pending,description])
+            result.append({'line_no':len(result)+1, 'description':description[:2000],
+                           'unit':cells.get('unit') or None,
+                           'quantity':_spatial_quantity(cells.get('quantity','')),
+                           'unit_price':_decimal_money(cells.get('unit_price')),
+                           'amount':amount})
+            pending = []
+        elif description and re.search(r'[a-z]',_plain(description)) and not any(cells.get(k) for k in ('unit','quantity','unit_price','amount')):
+            # Only description-column continuations inside the active table.
+            if result:
+                result[-1]['description'] = (result[-1]['description']+' '+description)[:2000]
+            else:
+                pending.append(description)
+    return result
+
+
+def _image_spatial_items(image, observed=None, word_filter=None):
+    # Remove long ruling lines only; preserve original pixel coordinates.
+    prepared=image
+    edges=[]
+    try:
+        import cv2
+        import numpy as np
+        from PIL import Image
+        gray=np.asarray(image.convert('L'))
+        mask=cv2.threshold(gray,0,255,cv2.THRESH_BINARY_INV+cv2.THRESH_OTSU)[1]
+        horizontal=cv2.morphologyEx(mask,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(max(40,image.width//25),1)))
+        vertical=cv2.morphologyEx(mask,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(1,max(40,image.height//25))))
+        counts=(vertical>0).sum(axis=0)
+        groups=[]
+        for x in np.flatnonzero(counts>image.height*.10):
+            if groups and x-groups[-1][-1]<=3:groups[-1].append(int(x))
+            else:groups.append([int(x)])
+        edges=[sum(group)/len(group) for group in groups]
+        clean=gray.copy();clean[cv2.bitwise_or(horizontal,vertical)>0]=255
+        prepared=Image.fromarray(clean)
+    except ImportError:pass
+    try:words = _tesseract_word_boxes(prepared)
+    finally:
+        if prepared is not image:prepared.close()
+    if observed is not None:
+        observed['words'] = words
+    if edges:
+        header=next((w for w in words if _plain(w[4]).strip(' :') in ('stt','description')),None)
+        if header:
+            top=int(header[1]);end=image.height
+            for row in _spatial_lines(words):
+                text=' '.join(w[4] for w in row)
+                if min(w[1] for w in row)>top+3*(header[3]-header[1]) and re.match(r'^(?:cong|tong|subtotal|grand|thue|tien thue|chiet khau)\b',_plain(text)):
+                    end=int(min(w[1] for w in row));break
+            counts=(vertical[max(0,top):max(top+1,end),:]>0).sum(axis=0)
+            groups=[]
+            for x in np.flatnonzero(counts>(end-top)*.65):
+                if groups and x-groups[-1][-1]<=3:groups[-1].append(int(x))
+                else:groups.append([int(x)])
+            edges=[sum(group)/len(group) for group in groups]
+    from time import monotonic
+    budget=[0];deadline=monotonic()+12
+    def read_cell(box,key):
+        if budget[0]>=60 or monotonic()>deadline:return None
+        budget[0]+=1
+        left,top,right,bottom=box
+        box=(max(0,int(left)+2),max(0,int(top)),min(image.width,int(right)-2),min(image.height,int(bottom)))
+        if box[2]<=box[0] or box[3]<=box[1]:return None
+        with image.crop(box) as crop:
+            try:return pytesseract.image_to_string(crop,lang='vie+eng',config='--psm 6' if key.endswith(':confirm') else '--psm 7',timeout=3).strip()
+            except (RuntimeError,pytesseract.TesseractError):return None
+    items=_extract_spatial_table_items(word_filter(words) if word_filter else words,edges,read_cell if len(edges)>=3 else None)
+    summary={};observations=[]
+    for row in _spatial_lines(words):
+        text=' '.join(w[4] for w in row);key=_financial_row_kind(text)
+        if not re.match(r'^(?:cong|tong|tien|thue|subtotal|grand|total|vat)\b',_plain(text)):continue
+        if key not in ('subtotal','vat_amount','total_amount'):continue
+        # Monetary evidence must be on the same visual row, right of its label.
+        numbers=[w for w in row if _decimal_money(w[4]) is not None and w[0]>(min(v[0] for v in row)+max(v[2] for v in row))/2]
+        if len(numbers)!=1:continue
+        word=numbers[0];pad=max(4,(word[3]-word[1])*.2)
+        box=(word[0]-pad,word[1]-pad,word[2]+pad,word[3]+pad)
+        first=read_cell(box,key);second=read_cell(box,key+':confirm')
+        value=_decimal_money(first)
+        if value is not None and value==_decimal_money(second):
+            summary.setdefault(key,set()).add(value)
+            observations.append({'field':key,'value':str(value),'bbox':box,'source':'labelled_numeric_cell_two_reads'})
+    if observed is not None:
+        observed['summary_fields']={key:next(iter(values)) for key,values in summary.items() if len(values)==1}
+        observed['summary_evidence']=observations
+    return items
+
+
+def spatial_party_fields(words):
+    """Split genuinely side-by-side labelled party regions before reading MST."""
+    rows = _spatial_lines(words)
+    for index,row in enumerate(rows):
+        labels = []
+        for i,word in enumerate(row):
+            token = _plain(str(word[4])).strip(':')
+            tail = _plain(' '.join(str(w[4]) for w in row[i:i+5]))
+            role = ('seller' if token in ('seller','supplier') or re.match(r'don vi ban hang\b',tail) else
+                    'buyer' if token == 'buyer' or re.match(r'(?:don vi mua hang|nguoi mua)\b',tail) else None)
+            if role:
+                labels.append((role,word[0]))
+        origins = dict(labels)
+        if set(origins) != {'seller','buyer'} or origins['buyer'] <= origins['seller']:
+            continue
+        divider = origins['buyer']-max(w[3]-w[1] for w in row)*.5
+        blocks = {'seller':[],'buyer':[]}
+        for candidate in rows[index:]:
+            text = ' '.join(str(w[4]) for w in candidate)
+            if re.match(r'^(?:stt|description|ten hang)',_plain(text)):
+                break
+            for role in blocks:
+                cells = [str(w[4]) for w in candidate if ((w[0]+w[2])/2 < divider)==(role=='seller')]
+                if cells:
+                    blocks[role].append(' '.join(cells))
+        result = {}
+        for role,lines in blocks.items():
+            values = _party_fields(_lines('\n'.join(lines)))
+            for suffix in ('name','tax_code'):
+                key = role+'_'+suffix
+                if values.get(key) is not None:
+                    result[key] = values[key]
+        if result:
+            return result
+    return {}
+
+
+def read_party_name_regions(image,words,fields):
+    """Two local reads may restore accents only, never change name letters."""
+    import unicodedata
+    result={}
+    canonical=lambda value:' '.join(str(value).casefold().split()).strip(' .|')
+    for key in ('seller_name','buyer_name'):
+        value=fields.get(key)
+        if not value:continue
+        folded=_plain(value);found=None
+        for row in _spatial_lines(words):
+            for start in range(len(row)):
+                for end in range(start+1,min(len(row),start+25)+1):
+                    part=row[start:end]
+                    if _plain(' '.join(w[4] for w in part))==folded:
+                        found=part;break
+                if found:break
+            if found:break
+        if not found:continue
+        pad=max(4,max(w[3]-w[1] for w in found)*.2)
+        box=(max(0,int(min(w[0] for w in found)-pad)),max(0,int(min(w[1] for w in found)-pad)),
+             min(image.width,int(max(w[2] for w in found)+pad)),min(image.height,int(max(w[3] for w in found)+pad)))
+        with image.crop(box) as crop:
+            try:
+                first=pytesseract.image_to_string(crop,lang='vie+eng',config='--psm 7',timeout=3).strip()
+                second=pytesseract.image_to_string(crop,lang='vie',config='--psm 7',timeout=3).strip()
+            except (RuntimeError,pytesseract.TesseractError):continue
+        if canonical(first)==canonical(second) and _plain(canonical(first))==_plain(canonical(value)):
+            accents=lambda s:sum(unicodedata.combining(c)>0 for c in unicodedata.normalize('NFD',s))
+            if accents(first)>accents(value):result[key]=first.strip(' .|')
+    return result

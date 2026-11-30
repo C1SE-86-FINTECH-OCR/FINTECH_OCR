@@ -1,13 +1,20 @@
 <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module">
 // Isolated UI fixture. Every API request is mocked; no real credentials, writes or AI calls.
 const params=new URLSearchParams(location.search),role=params.get('role')||'employee',route=params.get('route')||'/';
-const pdfFixture=route.includes('?pdf=1');
+const pdfFixture=route.includes('pdf=1');
+const reviewFixture=route.includes('review=1');
+const imageFixture=route.includes('image=1');
 document.documentElement.dataset.theme=params.get('theme')||'light';
 window.mobileErrors=[];window.addEventListener('error',e=>window.mobileErrors.push(e.message));window.addEventListener('unhandledrejection',e=>window.mobileErrors.push(String(e.reason)));
 localStorage.clear();if(route!=='/login')localStorage.setItem('fintech_token','isolated-browser-fixture');
 const user={id:3,role,full_name:'Nhân sự kiểm thử giao diện',email:'fixture@example.invalid',status:'active',team:'Nhóm kiểm thử',avatar_url:null};
 const invoice={id:1,file_id:1,invoice_number:'UI-FIXTURE',seller_name:'Doanh nghiệp kiểm thử giao diện nhiều dòng',buyer_name:'Bên mua kiểm thử',seller_tax_code:null,buyer_tax_code:null,invoice_date:'2026-01-01',total_amount:'20000000.01',vat_amount:'100000',subtotal:'19900000.01',currency:'VND',approval_status:'pending',validation_status:'needs_review',lookup_status:'not_checked',document_type:'einvoice',source_type:'xml',file_type:'xml',original_filename:'fixture.xml',uploaded_by:3,uploaded_by_name:user.full_name,history:[],warnings:[],items:[{id:1,description:'Tên mặt hàng kiểm thử dài để đối chiếu bố cục trên điện thoại',quantity:'4',unit:'cái',unit_price:'50000',amount:'200000'}],ocr:{confidence:{status:'needs_review',score:null}}};
 if(pdfFixture)Object.assign(invoice,{filename:'fixture.pdf',file_type:'pdf',source_type:'pdf'});
+if(reviewFixture)Object.assign(invoice,{filename:pdfFixture?'fixture.pdf':imageFixture?'fixture.png':'fixture.xml',approval_status:'draft',
+ exact_values:{subtotal:'19900000.01',vat_amount:'100000',total_amount:'20000000.01'},
+ extraction_review:{state:'not_confirmed',has_original:true,original_fields:{seller_name:invoice.seller_name},edited_fields:[]}});
+if(reviewFixture){invoice.seller_tax_code='0123456789';invoice.ocr.tax_verification={status:'found',tax_code:invoice.seller_tax_code,
+ source:'Isolated browser fixture',registered_name:'Synthetic company',comparisons:[],document_kind:'invoice'};}
 function pdfBytes(){
  const stream='BT /F1 18 Tf 40 740 Td (Isolated mobile PDF fixture) Tj ET\n';
  const page='<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>';
@@ -21,13 +28,23 @@ window.fetch=async(input,options={})=>{
  const url=new URL(String(input),location.origin);let data=[];
  if(!url.pathname.startsWith('/api/v1/'))return resourceFetch(input,options);
  const p=url.pathname.replace(/^\/api\/v1/,'');
- if(p==='/auth/me'||p==='/profile')data=user;
+ if(reviewFixture && p==='/invoices/1' && options.method==='PUT'){
+  if(window.failReviewSave){window.failReviewSave=false;throw new TypeError('Fixture offline');}
+  const body=JSON.parse(options.body);window.reviewSavedBody=body;
+  for(const [key,value] of Object.entries(body))if(key!=='confirm_extraction'){
+   invoice[key]=value;if(['subtotal','vat_rate','vat_amount','total_amount'].includes(key))invoice.exact_values[key]=value;
+  }
+  invoice.extraction_review.state=body.confirm_extraction?'reviewed':'not_confirmed';
+ }
+ if(p==='/auth/me' ||p==='/profile')data=user;
  else if(p==='/system/health'){window.mobileHealthRequests=(window.mobileHealthRequests||0)+1;data={state:'unknown',checked_at:'2026-01-01T00:00:00Z',services:role==='employee'?{}:Object.fromEntries((role==='admin'?['backend','database','ocr','gemini','tax','mobile']:['backend','ocr','gemini','tax']).map(key=>[key,{state:'unknown',reason:role==='admin'?'no_recent_observation':undefined}]))};}
  else if(p==='/dashboard/summary')data={total_invoices:1,approved:0,pending:1,rejected:0,total_amount:'20000000.01',monthly_totals:[]};
  else if(p==='/invoices')data=[invoice];
  else if(p==='/profile/invoices')data={items:[invoice],total:1,limit:12,offset:0};
  else if(p==='/invoices/unsubmitted-count')data={count:0};
  else if(p==='/invoices/1')data=invoice;
+ else if(p==='/invoices/1/tax-verification'){window.reviewTaxRequests=(window.reviewTaxRequests||0)+1;data={status:'unavailable',source:'Offline fixture',comparisons:[],document_kind:'invoice'};}
+ else if(p==='/invoices/1/file' && imageFixture)return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5AAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}});
  else if(p==='/invoices/1/file')return pdfFixture?new Response(pdfBytes(),{headers:{'Content-Type':'application/pdf'}}):new Response('<Invoice><Total>0</Total></Invoice>',{headers:{'Content-Type':'application/xml'}});
  else if(p==='/messages')data={messages:[],peers:[],invoice:null};
  else if(p==='/notifications/unread-count')data={count:0};
@@ -94,6 +111,28 @@ window.mobileInteractions=async()=>{
   result.pdfNextPage=document.querySelector('input[aria-label="Số trang PDF"]').value==='2';
   document.querySelector('button[aria-label="Trang PDF trước"]').click();await pause();
   result.pdfPreviousPage=document.querySelector('input[aria-label="Số trang PDF"]').value==='1';
+ }
+ if(reviewFixture){
+  const input=()=>document.querySelector('[data-field="total_amount"] input');
+  const save=()=>document.querySelector('.invoice-save-bar .btn-primary');
+  if(role==='employee'){
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input(),'0');
+   input().dispatchEvent(new Event('input',{bubbles:true}));await pause();
+   window.failReviewSave=true;save().click();await pause();
+   result.offlineKeepsDraft=input().value==='0'&&!!document.querySelector('.invoice-draft-state.is-dirty');
+   save().click();await pause();await pause();
+   result.reviewSaveZero=window.reviewSavedBody?.total_amount==='0'&&input().value==='0'&&!document.querySelector('.invoice-draft-state.is-dirty');
+   document.querySelector('.invoice-save-bar .btn-outline').click();await pause();await pause();
+   result.reviewNotApproval=window.reviewSavedBody?.confirm_extraction===true&&invoice.approval_status==='draft'&&invoice.lookup_status==='not_checked';
+   const taxInput=document.querySelector('[data-field="seller_tax_code"] input');
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(taxInput,'0987654321');taxInput.dispatchEvent(new Event('input',{bubbles:true}));await pause();
+   result.unsavedTaxCannotRefresh=!document.querySelector('.tax-card button')&&!window.reviewTaxRequests;
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(taxInput,'0123456789');taxInput.dispatchEvent(new Event('input',{bubbles:true}));await pause();
+   document.querySelector('.tax-card button').click();await pause();await pause();
+   result.taxOutageKeepsReviewValues=window.reviewTaxRequests===1&&input().value==='0';
+
+  }else result.reviewReadonly=input().disabled&&!document.querySelector('.invoice-save-bar');
+  if(imageFixture){await pause();result.imagePreview=!!document.querySelector('.invoice-image-canvas img')?.naturalWidth;}
  }
  return result;
 };
