@@ -142,7 +142,7 @@ def _xml_text(data: bytes) -> str:
             buyer_name = node_text(buyer_node, "Ten")
             buyer_tax = node_text(buyer_node, "MST")
             if buyer_name:
-                lines.append("Tên đơn vị: " + buyer_name)
+                lines.append("Đơn vị mua hàng: " + buyer_name)
             if buyer_tax:
                 lines.append("Mã số thuế: " + buyer_tax)
             break
@@ -194,6 +194,10 @@ def extract_xml_fields(data):
         party = child(content,tag)
         fields[role+'_name'],fields[role+'_tax_code'] = value(party,'Ten'),value(party,'MST')
     payment = child(content,'TToan')
+    if payment is None:payment=child(document,'TToan')
+    if payment is None:
+        candidates=[node for node in document.iter() if _xml_local_tag(node.tag).lower()=='ttoan']
+        if len(candidates)==1:payment=candidates[0]
     for key,tag in (('subtotal','TgTCThue'),('vat_amount','TgTThue'),('total_amount','TgTTTBSo')):
         fields[key] = _xml_decimal(value(payment,tag),key)
     return fields
@@ -846,7 +850,8 @@ def _party_fields(lines):
     active = None
     pending_name = False
     values = {key: set() for key in result}
-    seller_label = r'(?:don\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|cua hang|seller(?: name)?|supplier)'
+    company_names={'seller':set(),'buyer':set()}
+    seller_label = r'(?:(?:don|dxm)\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|cua hang(?=\s*[:;]|$)|seller(?: name)?|supplier)'
     buyer_label = r'(?:ten don vi mua hang|don\s*v[ij]\s*mua\s*hang|(?:ten |ho ten )?nguoi mua(?: hang)?|buyer(?: name| company)?)'
     role_re = re.compile(r'\b(' + seller_label + '|' + buyer_label + r')\s*[:;]?', re.I)
     def name_ok(text):
@@ -862,7 +867,9 @@ def _party_fields(lines):
             continue
         if re.search(r'^(?:stt|description|ten hang|cong tien|subtotal|tong tien|total|so tien bang chu)\b', plain):
             active, pending_name = None, False
-        labels = [] if re.match(r'^(?:tax code|ma so thue|mst|buyer tax code)\b',plain) else list(role_re.finditer(plain))
+        labels = [] if re.match(r'^(?:tax code|ma so thue|mst|buyer tax code)\b',plain) else [
+            label for label in role_re.finditer(plain)
+            if label.start()==0 or ':' in label[0] or ';' in label[0]]
         segments = []
         if labels:
             for i, label in enumerate(labels):
@@ -879,10 +886,15 @@ def _party_fields(lines):
                 candidate = segment.split(':', 1)[1].strip()
             if role and name_ok(candidate) and (labelled or pending_name or re.match(r'^(?:ten don vi|company name)', _plain(segment))):
                 values[role+'_name'].add(candidate.strip())
+                if re.match(r'^(?:ten don vi|company name)\s*[:;]',_plain(segment)):
+                    company_names[role].add(candidate.strip())
                 pending_name = False
             elif labelled:
                 pending_name = not segment.strip()
     for key, candidates in values.items():
+        role=key.split('_')[0]
+        if key.endswith('_name') and len(company_names[role])==1:
+            result[key]=next(iter(company_names[role]));continue
         if len(candidates) == 1:
             result[key] = next(iter(candidates))
     # Retail seller names may be unlabelled, but only in a short document header.
@@ -1051,7 +1063,8 @@ def validate(invoice, items=None, *, financial_context=None, tax_context=None):
     """Document-aware required fields plus the shared evidence-based arithmetic."""
     from .invoice_financials import arithmetic_rules, decimal
     from .tax_identity import normalize_identifier
-    kind = getattr(invoice, 'document_type', 'unknown')
+    legacy_contract=not hasattr(invoice,'document_type')
+    kind = getattr(invoice, 'document_type', 'einvoice')
     vat_invoice = kind == 'einvoice'
     tests = []
     if vat_invoice or invoice.invoice_number:
@@ -1060,7 +1073,7 @@ def validate(invoice, items=None, *, financial_context=None, tax_context=None):
         tests.append(('DATE', bool(invoice.invoice_date), 'Thiếu ngày lập hóa đơn'))
     for key,code in (('seller_tax_code','TAX-CODE'),('buyer_tax_code','BUYER-TAX')):
         tax = getattr(invoice,key,None)
-        if tax is not None or (vat_invoice and key=='seller_tax_code'):
+        if tax is not None or (vat_invoice and key=='seller_tax_code') or legacy_contract:
             observation=(tax_context or {}).get('roles',{}).get(key.split('_')[0],{})
             personal=(observation.get('state')=='extracted' and observation.get('kind')=='personal_identifier'
                       and observation.get('value')==tax and bool(re.fullmatch(r'\d{12}',tax or '')))
@@ -1068,11 +1081,16 @@ def validate(invoice, items=None, *, financial_context=None, tax_context=None):
                           'Thiếu hoặc sai định dạng mã số thuế đã nhận diện'))
     total = decimal(invoice.total_amount)
     tests.append(('TOTAL', total is not None and total >= 0, 'Thiếu hoặc sai tổng thanh toán'))
+    raw_rate=getattr(invoice,'vat_rate',None)
+    if raw_rate is not None:
+        rate=decimal(raw_rate)
+        tests.append(('VAT-RATE',rate in (Decimal('0'),Decimal('5'),Decimal('8'),Decimal('10')),'Thuế suất ngoài các mức nghiệp vụ được hỗ trợ; cần kiểm tra.'))
     if kind == 'unknown':
         tests.append(('DOCUMENT-TYPE',False,'Chưa xác định được loại chứng từ'))
     fields = {key:getattr(invoice,key,None) for key in
               ('subtotal','vat_amount','vat_rate','total_amount','document_type','currency')}
     fields['currency'] = fields['currency'] or 'VND'
+    if legacy_contract:fields['document_type']=kind
     rows = [{key:(item.get(key) if isinstance(item,dict) else getattr(item,key,None))
              for key in ('description','quantity','unit_price','amount')} for item in (items or [])]
     context = dict(financial_context or {})
@@ -1083,6 +1101,10 @@ def validate(invoice, items=None, *, financial_context=None, tax_context=None):
     # Without source evidence, a discrepancy stays a discrepancy. Never infer a
     # discount from the difference between total and subtotal.
     checks = arithmetic_rules(fields,rows,context)
+    if raw_rate is not None and decimal(raw_rate) is None and not any(code=='VAT-ARITH' for code,_,_ in checks):
+        checks.append(('VAT-ARITH',False,'Thuế suất không phải số hữu hạn; không thể đối chiếu VAT.'))
+    if legacy_contract:
+        checks=[check for check in checks if check[0] not in ('ARITH-EVIDENCE','VAT-EVIDENCE')]
     if kind == 'bill' and fields['subtotal'] is None and fields['vat_amount'] is None:
         checks = [check for check in checks if check[0] not in ('ITEM-SUM','VAT-ARITH','ARITH','ARITH-EVIDENCE')]
     tests.extend(checks)
