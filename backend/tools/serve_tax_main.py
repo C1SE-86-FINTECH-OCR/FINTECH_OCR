@@ -12,7 +12,10 @@ os.chdir(backend)
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--public-casso',action='store_true',help='Explicit use of the authorized official Public Starter Key')
+    parser.add_argument('--restart',action='store_true',help='Restart only the verified project backend')
     args=parser.parse_args()
+    from runtime_launch import backend_ready, lock, save_record
+    if backend_ready(args.restart):return
     from app.core import settings,engine,Base
     from app import models,finance,approval_sla,travel
     from sqlalchemy import inspect,text
@@ -46,7 +49,14 @@ def main():
     from app.main import app
     import uvicorn
     print('Configured database: '+str(engine.url.database)+'; OCR: '+settings.effective_ocr_pipeline,flush=True)
-    uvicorn.run(app,host='127.0.0.1',port=8000)
+    with lock('backend-start'):
+        if backend_ready():return
+        save_record('backend')
+        uvicorn.run(app,host='127.0.0.1',port=8000)
 
 if __name__=='__main__':
-    main()
+    try:main()
+    except KeyboardInterrupt:pass
+    except Exception as error:
+        print('BLOCKED: '+(str(error) if isinstance(error,RuntimeError) else type(error).__name__+'; check local startup configuration (credentials withheld).'),file=sys.stderr)
+        sys.exit(1)

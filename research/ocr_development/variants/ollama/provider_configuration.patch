@@ -1,0 +1,59 @@
+--- /dev/null
++++ b/legacy_ollama_configuration.py
+@@ -0,0 +1,56 @@
++# Reference only: legacy Ollama opt-in configuration from stash b8c5b500.
++# Not imported by production; review against the active adapter before use.
++
++def _fintech_ai_env(name: str, default: str = '') -> str:
++    """Read only explicit AI settings; environment overrides backend/.env.
++
++    Existing Gemini settings stay inside the project's Settings object.
++    Never log secrets or write to .env.
++    """
++    val = os.environ.get(name)
++    if val is not None:
++        return val.strip().strip('\"\'')
++    env_files = (Path(__file__).resolve().parents[1] / '.env.ollama',
++                 Path(__file__).resolve().parents[1] / '.env')
++    for env_file in env_files:
++        if not env_file.is_file():
++            continue
++        for line in env_file.read_text(encoding='utf-8-sig').splitlines():
++            line = line.strip()
++            if line.startswith(name + '='):
++                return line.partition('=')[2].strip().strip('\"\'')
++    return default
++
++def _configure_ollama_from_environment():
++    from .ocr_ollama import OllamaProvider, is_local_ollama_url
++    global _provider
++    url = _fintech_ai_env('OLLAMA_BASE_URL', 'http://127.0.0.1:11434')
++    model = _fintech_ai_env('OLLAMA_MODEL', 'qwen3:4b')
++    local = is_local_ollama_url(url)
++    approved = _fintech_ai_env('OLLAMA_REMOTE_TRANSFER_APPROVED', 'false').lower() == 'true'
++    reference = _fintech_ai_env('OLLAMA_APPROVAL_REFERENCE')
++    token = _fintech_ai_env('OLLAMA_AUTH_TOKEN')
++    state = {'provider': OllamaProvider.name, 'status': 'invalid_configuration'}
++    if not local and not approved:
++        return {**state, 'status': 'pending_configuration',
++                'missing': ['OLLAMA_REMOTE_TRANSFER_APPROVED']}
++    if not local and (not reference or not token):
++        return {**state, 'status': 'pending_configuration',
++                'missing': [name for name, val in 
++                            [('OLLAMA_APPROVAL_REFERENCE', reference), ('OLLAMA_AUTH_TOKEN', token)] if not val]}
++    try:
++        provider = OllamaProvider(base_url=url, model=model,
++                                  remote_transfer_approved=approved,
++                                  approval_reference=reference, auth_token=token)
++        configure_llm_provider(ApprovedProvider(
++            provider=provider,
++            approval_reference=reference if not local else 'local_ollama_opt_in',
++            data_boundary='local' if local else 'external',
++            external_transfer_approved=not local and approved,
++        ))
++    except (ValueError, TypeError, OSError):
++        _provider = None
++        return state
++    return {'provider': provider.name, 'status': 'configured',
++            'data_boundary': 'local' if local else 'external', 'model': model}
++

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 const chrome=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const reviewOnly=process.argv.includes('--invoice-review');
 const pdfOnly=process.argv.includes('--pdf-only')||process.env.MOBILE_PDF_ONLY==='1';
 if((await fetch('http://127.0.0.1:5173/tests/mobileResponsive.browser.html')).status!==200)throw new Error('Cần Vite 5173 phục vụ browser fixture trước khi kiểm thử');
 const profile=await fs.mkdtemp(path.join(os.tmpdir(),'fintech-mobile-ui-'));
@@ -24,8 +25,8 @@ try{
  const results=[],failures=[];
  for(const role of ['employee','accountant','admin'])for(const theme of ['light','dark'])for(const width of [360,390,414,768,1024,1440]){
   await page('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<768});
-  const routes=pdfOnly?['/invoices/1?pdf=1']:['/login','/','/invoices','/invoices/1','/schedule','/travel','/ranking','/chat','/finance','/messages','/notifications','/profile','/tax-fixture'];
-  if(!pdfOnly){if(role==='employee')routes.push('/upload');else routes.push('/approvals','/reports');if(role==='admin')routes.push('/users','/audit')}
+  const routes=reviewOnly?['/invoices/1?review=1','/invoices/1?review=1&pdf=1','/invoices/1?review=1&image=1']:pdfOnly?['/invoices/1?pdf=1']:['/login','/','/invoices','/invoices/1','/schedule','/travel','/ranking','/chat','/finance','/messages','/notifications','/profile','/tax-fixture'];
+  if(!pdfOnly&&!reviewOnly){if(role==='employee')routes.push('/upload');else routes.push('/approvals','/reports');if(role==='admin')routes.push('/users','/audit')}
   for(const route of routes){
    await page('Page.navigate',{url:`http://127.0.0.1:5173/tests/mobileResponsive.browser.html?${new URLSearchParams({role,theme,route})}`});
    let result;

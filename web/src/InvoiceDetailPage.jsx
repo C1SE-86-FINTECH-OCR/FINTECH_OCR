@@ -1,3 +1,5 @@
+import TaxVerificationCard from './TaxVerificationCard.jsx';
+import {reviewDecimal,reviewMoney,reviewFieldState} from './invoiceReview.js';
 import {SLADetail} from './ApprovalSLA.jsx';
 import InvoiceVerificationReport from './InvoiceVerificationReport.jsx';
 import {ExpenseCategoryEditor} from './FinancePage.jsx';
@@ -15,19 +17,20 @@ const editableFields = [
   ['seller_name', 'Nhà cung cấp'], ['seller_tax_code', 'Mã số thuế nhà cung cấp'], ['buyer_name', 'Người mua'],
   ['buyer_tax_code', 'Mã số thuế người mua'], ['subtotal', 'Tiền trước thuế'], ['vat_rate', 'Thuế suất VAT (%)'],
   ['vat_amount', 'Tiền thuế VAT'], ['total_amount', 'Tổng tiền'],
+  ['seller_address','Địa chỉ người bán'], ['discount_amount','Chiết khấu'],
 ];
 
 const fieldGroups = [
   { id: 'invoice', title: 'Thông tin hóa đơn', keys: ['invoice_number', 'invoice_symbol', 'invoice_date'] },
-  { id: 'parties', title: 'Người bán / người mua', keys: ['seller_name', 'seller_tax_code', 'buyer_name', 'buyer_tax_code'] },
-  { id: 'payment', title: 'Thuế và thanh toán', keys: ['subtotal', 'vat_rate', 'vat_amount', 'total_amount'] },
+  { id: 'parties', title: 'Người bán / người mua', keys: ['seller_name', 'seller_tax_code', 'seller_address','buyer_name', 'buyer_tax_code'] },
+  { id: 'payment', title: 'Thuế và thanh toán', keys: ['subtotal', 'discount_amount','vat_rate', 'vat_amount', 'total_amount'] },
 ];
-const numericFields = new Set(['subtotal', 'vat_rate', 'vat_amount', 'total_amount']);
+const numericFields = new Set(['subtotal', 'vat_rate', 'vat_amount', 'total_amount','discount_amount']);
 
 function invoiceDraft(data) {
   return {
-    ...Object.fromEntries(editableFields.map(([key]) => [key, data[key] ?? ''])),
-    items: invoiceItemDrafts(data.items),
+    ...Object.fromEntries(editableFields.map(([key]) => [key, data.exact_values?.[key] ?? data[key] ?? ''])),
+    items: invoiceItemDrafts(data.items?.map(item=>({...item,...item.exact_values}))),
   };
 }
 
@@ -152,22 +155,24 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
     finally { if (method === 'PUT' && viewScope.current === scope) { saveLock.current = false; setSaving(false); } }
   }
 
-  function save() {
+  function save(confirm = false) {
     if (saving || saveLock.current || !form || !dataMatches || formOwner.current !== id) return;
     try {
       const baseline = JSON.parse(savedDraft || '{}');
       const itemsChanged = JSON.stringify(form.items) !== JSON.stringify(baseline.items);
-      const items = itemsChanged ? invoiceItemPayload(form.items) : null;
+      const items = itemsChanged ? form.items.map(item=>({description:item.description.trim(),unit:item.unit.trim() || null,
+        ...Object.fromEntries(['quantity','unit_price','amount'].map(key=>[key,reviewDecimal(item[key])]))})) : null;
       if (items?.some(item => !item.description)) {
         setMessage('Mỗi dòng cần có mô tả. Cột số không có trên chứng từ được để trống; hệ thống sẽ kiểm tra theo loại chứng từ.');
         return;
       }
       const body = Object.fromEntries(Object.entries(form).filter(([key, value]) => key !== 'items'
         && value !== baseline[key]).map(([key, value]) => [
-        key, ['subtotal', 'vat_rate', 'vat_amount', 'total_amount'].includes(key) ? nullableNumber(value)
+        key, numericFields.has(key) ? reviewDecimal(value)
           : value == null || (typeof value === 'string' && value.trim() === '') ? null : value,
       ]));
       if (itemsChanged) body.items = items;
+      if (confirm) body.confirm_extraction = true;
       if (!Object.keys(body).length) return;
       send(`/invoices/${id}`, body, 'PUT');
     } catch (error) {
@@ -197,6 +202,8 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
   const ProcessingIcon = processing.tone === 'red' ? XCircle : processing.tone === 'orange' ? AlertTriangle : CheckCircle2;
   const warnings = Array.isArray(data.warnings) ? data.warnings : [];
   const findings = Array.isArray(data.ocr?.findings) ? data.ocr.findings : [];
+  const savedForm = JSON.parse(savedDraft || "{}");
+  const taxIdentityDirty = form && ['seller_name','seller_tax_code','seller_address'].some(key=>String(form[key]??'')!==String(savedForm[key]??''));
   const hasUnsavedChanges = form != null && JSON.stringify(form) !== savedDraft;
   const canZoom = !!original.url && (original.kind === 'image' || (original.kind === 'pdf' && pdfStatus === 'ready'));
   const showZoomControls = ['image', 'pdf'].includes(original.kind) && !(original.kind === 'pdf' && pdfStatus === 'fallback');
@@ -227,6 +234,11 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
       <section className="panel invoice-data-panel">
         <div className="panel-heading"><div><h3>Hóa đơn {data.invoice_number || `#${id}`}</h3><span className="helper">{data.seller_name || "Chưa xác định nhà cung cấp"}</span></div><Status value={data.approval_status}/></div>
         <div className="invoice-meta-row"><Status value={data.lookup_status} label={`Thuế: ${approvalName(data.lookup_status) || 'Chưa tra cứu'}`}/></div>
+        <p className="helper" role="status">{data.extraction_review?.state==='reviewed'?'Đã xác nhận đối chiếu dữ liệu':'Chưa xác nhận đối chiếu dữ liệu'} · Không thay thế xác nhận thuế hoặc phê duyệt.</p>
+        {data.extraction_review?.confirmed_at && <small>{data.extraction_review.confirmed_by_name || 'Người kiểm tra'} · {formatLookupTimestamp(data.extraction_review.confirmed_at)}</small>}
+        {data.extraction_review?.has_original && <details className="invoice-diagnostics"><summary>Dữ liệu OCR ban đầu</summary>
+          <dl className="invoice-original-values">{editableFields.filter(([key])=>key in data.extraction_review.original_fields).map(([key,label])=><React.Fragment key={key}><dt>{label}</dt><dd>{String(data.extraction_review.original_fields[key]??'Chưa có dữ liệu')}</dd></React.Fragment>)}</dl>
+        </details>}
         <section className={`invoice-status-summary status-${processing.tone}`} aria-label="Trạng thái trích xuất">
           <div className="invoice-status-heading" role={processing.tone === 'red' ? 'alert' : 'status'}>
             <span className="invoice-status-icon"><ProcessingIcon size={20} aria-hidden="true"/></span>
@@ -254,8 +266,8 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
             const label = editableFields.find(([field]) => field === key)[1];
             const missing = String(form[key] ?? '').trim() === '';
             const isName = key === 'seller_name' || key === 'buyer_name';
-            return <label key={key} data-field={key} className={missing ? 'field-needs-review' : ''}>
-              <span className="field-label">{label}{missing && <em className="field-review-flag">Chưa trích xuất</em>}</span>
+            return <label key={key} data-field={key} className={['needs_review','uncertain','unreadable'].includes(reviewFieldState(data,key,form[key],savedForm[key]).state) ? 'field-needs-review' : ''}>
+              <span className="field-label">{label}<em className={`field-review-flag review-${reviewFieldState(data,key,form[key],savedForm[key]).state}`}>{reviewFieldState(data,key,form[key],savedForm[key]).label}</em></span>
               <input type={key === 'invoice_date' ? 'date' : numericFields.has(key) ? 'number' : 'text'} step={numericFields.has(key) ? '0.01' : undefined} title={isName ? form[key] : undefined} disabled={!canEdit || saving} value={form[key]} onChange={event => setForm({ ...form, [key]: event.target.value })}/>
             </label>;
           })}</div>
@@ -268,18 +280,19 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
         {form?.items?.length ? <div className="line-items-scroll" ref={attachItemsScroll} dir="ltr" tabIndex={0} role="region" aria-label="Bảng hàng hóa và dịch vụ, cuộn ngang để xem các cột"><div className={`line-item-table${canEdit ? '' : ' is-readonly'}`}>
           <div className="line-item-row line-item-header"><span>Tên hàng hóa/dịch vụ</span><span>Đơn vị</span><span>Số lượng</span><span>Đơn giá</span><span>Số tiền</span>{canEdit && <span/>}</div>
           {form.items.map((item, index) => <div className="line-item-row" key={index}>
-            <input type="text" aria-label={`Dòng hàng ${index + 1} tên`} title={item.description} disabled={!canEdit || saving} value={item.description} onChange={event => updateItem(index, 'description', event.target.value)} />
-            {canEdit ? <input aria-label={`Dòng hàng ${index + 1} đơn vị`} disabled={saving} value={item.unit} maxLength={30} onChange={event => updateItem(index, 'unit', event.target.value)} placeholder="—" /> : <span>{item.unit || '—'}</span>}
-            {canEdit ? <input aria-label={`Dòng hàng ${index + 1} số lượng`} disabled={saving} type="number" min="0" step="any" value={item.quantity} onChange={event => updateItem(index, 'quantity', event.target.value)} placeholder="—" /> : <span>{item.quantity === '' ? '—' : item.quantity}</span>}
-            {canEdit ? <input aria-label={`Dòng hàng ${index + 1} đơn giá`} disabled={saving} type="number" min="0" step="any" value={item.unit_price} onChange={event => updateItem(index, 'unit_price', event.target.value)} placeholder="—" /> : <span className="line-item-money">{moneyOrDash(item.unit_price)}</span>}
-            {canEdit ? <input aria-label={`Dòng hàng ${index + 1} thành tiền`} disabled={saving} type="number" min="0" step="any" value={item.amount} onChange={event => updateItem(index, 'amount', event.target.value)} placeholder="—" /> : <span className="line-item-money">{moneyOrDash(item.amount)}</span>}
+            <div className="invoice-item-field"><small>{reviewFieldState(data,`items[${index+1}].description`,item.description,savedForm.items?.[index]?.description).label}</small><input type="text" aria-label={`Dòng hàng ${index + 1} tên`} title={item.description} disabled={!canEdit || saving} value={item.description} onChange={event => updateItem(index, 'description', event.target.value)} /></div>
+            <div className="invoice-item-field"><small title={reviewFieldState(data,`items[${index+1}].unit`,item.unit,savedForm.items?.[index]?.unit).label}>{reviewFieldState(data,`items[${index+1}].unit`,item.unit,savedForm.items?.[index]?.unit).label}</small>{canEdit ? <input aria-label={`Dòng hàng ${index + 1} đơn vị`} disabled={saving} value={item.unit} maxLength={30} onChange={event => updateItem(index, 'unit', event.target.value)} placeholder="—" /> : <span>{item.unit || '—'}</span>}</div>
+            <div className="invoice-item-field"><small title={reviewFieldState(data,`items[${index+1}].quantity`,item.quantity,savedForm.items?.[index]?.quantity).label}>{reviewFieldState(data,`items[${index+1}].quantity`,item.quantity,savedForm.items?.[index]?.quantity).label}</small>{canEdit ? <input aria-label={`Dòng hàng ${index + 1} số lượng`} disabled={saving} type="number" min="0" step="any" value={item.quantity} onChange={event => updateItem(index, 'quantity', event.target.value)} placeholder="—" /> : <span>{item.quantity === '' ? '—' : item.quantity}</span>}</div>
+            <div className="invoice-item-field"><small title={reviewFieldState(data,`items[${index+1}].unit_price`,item.unit_price,savedForm.items?.[index]?.unit_price).label}>{reviewFieldState(data,`items[${index+1}].unit_price`,item.unit_price,savedForm.items?.[index]?.unit_price).label}</small>{canEdit ? <input aria-label={`Dòng hàng ${index + 1} đơn giá`} disabled={saving} type="number" min="0" step="any" value={item.unit_price} onChange={event => updateItem(index, 'unit_price', event.target.value)} placeholder="—" /> : <span className="line-item-money">{reviewMoney(item.unit_price)}</span>}</div>
+            <div className="invoice-item-field"><small title={reviewFieldState(data,`items[${index+1}].amount`,item.amount,savedForm.items?.[index]?.amount).label}>{reviewFieldState(data,`items[${index+1}].amount`,item.amount,savedForm.items?.[index]?.amount).label}</small>{canEdit ? <input aria-label={`Dòng hàng ${index + 1} thành tiền`} disabled={saving} type="number" min="0" step="any" value={item.amount} onChange={event => updateItem(index, 'amount', event.target.value)} placeholder="—" /> : <span className="line-item-money">{reviewMoney(item.amount)}</span>}</div>
             {canEdit && <button type="button" className="iconbtn" disabled={saving} aria-label={`Xóa dòng hàng ${index + 1}`} onClick={() => setForm(current => ({ ...current, items: current.items.filter((_, row) => row !== index) }))}><Trash2 size={16}/></button>}
           </div>)}
         </div></div> : <div className="empty line-items-empty">Chưa có dữ liệu dòng hàng.</div>}
       </section>
       {canEdit && <div className={`invoice-save-bar${hasUnsavedChanges || saving ? ' is-active' : ' is-clean'}`}>
         <span className={`invoice-draft-state${hasUnsavedChanges ? ' is-dirty' : ''}`} role="status">{saving ? 'Đang lưu thay đổi…' : hasUnsavedChanges ? 'Có thay đổi chưa lưu' : 'Không có thay đổi chưa lưu'}</span>
-        <button type="button" className="btn btn-primary" disabled={saving || !form} onClick={save}>{saving ? <LoaderCircle size={16} className="spin"/> : <Save size={16}/>}Lưu thay đổi và kiểm tra lại</button>
+        <button type="button" className="btn btn-outline" disabled={saving || hasUnsavedChanges || !form} onClick={() => save(true)}>Xác nhận đã đối chiếu dữ liệu</button>
+        <button type="button" className="btn btn-primary" disabled={saving || !form} onClick={() => save()}>{saving ? <LoaderCircle size={16} className="spin"/> : <Save size={16}/>}Lưu thay đổi và kiểm tra lại</button>
       </div>}
     </div>
 
@@ -287,6 +300,22 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
       <div><h3>Quy trình phê duyệt</h3><p>Trạng thái kiểm tra, phê duyệt và tra cứu thuế được quản lý độc lập.</p></div>
       <div className="action-buttons">{canEdit && <button className="btn btn-primary" onClick={() => send(`/invoices/${id}/submit`)}><span>Gửi phê duyệt</span></button>}
         {isReviewer && data.approval_status === 'pending' && <><button className="btn btn-primary" onClick={() => send(`/invoices/${id}/approval`, { action: 'approved', reason: reject || null })}>Phê duyệt</button><input className="reason" placeholder="Ghi chú quyết định (bắt buộc khi từ chối)" value={reject} onChange={event => setReject(event.target.value)}/><button className="btn btn-outline" onClick={() => send(`/invoices/${id}/approval`, { action: 'rejected', reason: reject })}>Từ chối</button></>}</div>
+      <section className="lookup" aria-label="Tra cứu MST người bán">
+        <div className="action-buttons">
+          <button type="button" className="btn btn-muted" disabled={!(form?.seller_tax_code || data.seller_tax_code)} onClick={async()=>{
+            try {await navigator.clipboard.writeText(form?.seller_tax_code ?? data.seller_tax_code);setMessage('Đã sao chép MST');}
+            catch {setMessage('Không thể sao chép tự động; hãy sao chép MST trong biểu mẫu.');}
+          }}>Sao chép MST</button>
+          <a className="btn btn-muted" href="https://tracuunnt.gdt.gov.vn/" target="_blank" rel="noopener noreferrer">Cổng tra cứu người nộp thuế<ExternalLink size={15}/></a>
+        </div>
+        {data.ocr?.tax_verification && <TaxVerificationCard
+          key={`${id}:${data.seller_tax_code}:${data.seller_name}:${taxIdentityDirty?'editing':'saved'}`}
+          result={taxIdentityDirty ? {status:'invalid_or_missing_tax_code',tax_code:form.seller_tax_code,
+            document_kind:data.ocr.tax_verification.document_kind,source:'Dữ liệu chưa lưu',overall_comparison:'insufficient_data',
+            comparison_note:'Thông tin người bán đã thay đổi. Lưu chỉnh sửa trước khi tra cứu lại; kết quả cũ không áp dụng.'} : data.ocr.tax_verification} refreshKey={id}
+          onRefresh={taxIdentityDirty ? undefined : ()=>api(`/invoices/${id}/tax-verification`)} />}
+        {canEdit && <small>Kiểm tra hoặc bổ sung MST trong biểu mẫu và lưu trước khi tra cứu lại. Xác nhận nghiệp vụ do Kế toán/Admin thực hiện.</small>}
+      </section>
       {isReviewer && <div className="lookup"><h3>Tra cứu thuế bán thủ công</h3>
         {data.document_type === 'einvoice' ? <><p>Đối chiếu số hóa đơn, ký hiệu, ngày lập, nhà cung cấp, mã số thuế và tổng tiền ở trên với cổng tra cứu chính thức. Hệ thống không tự động thu thập dữ liệu từ cổng và không chứng nhận tính hợp pháp. Nếu cổng không khả dụng, hãy giữ nguyên trạng thái và thử lại sau.</p><div className="action-buttons"><a className="btn btn-muted" href="https://hoadondientu.gdt.gov.vn/" target="_blank" rel="noopener noreferrer">Mở cổng tra cứu thuế<ExternalLink size={15}/></a><select aria-label="Kết quả tra cứu thủ công" value={lookup} onChange={event => setLookup(event.target.value)}><option value="">Chọn kết quả sau khi đối chiếu</option><option value="verified">Đã xác minh</option><option value="mismatch">Không khớp</option><option value="not_found">Không tìm thấy</option></select><input aria-label="Ghi chú tra cứu" placeholder="Ghi chú đối chiếu (không bắt buộc)" value={lookupNote} onChange={event => setLookupNote(event.target.value)}/><button className="btn btn-primary" disabled={!lookup} onClick={() => send(`/invoices/${id}/lookup`, { result: lookup, note: lookupNote.trim() || null })}>Lưu kết quả tra cứu</button></div></> : data.document_type === 'bill' ? <p>Chứng từ này không thuộc diện tra cứu trên cổng thuế; kế toán tiếp tục kiểm tra thủ công.</p> : <p>Chưa xác định được loại chứng từ. Chưa thể thực hiện tra cứu; hãy kiểm tra chứng từ gốc và phân loại trước khi ghi nhận kết quả.</p>}
       </div>}

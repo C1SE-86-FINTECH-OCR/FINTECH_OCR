@@ -112,11 +112,12 @@ def backend_preflight():
         connection.execute(text('SELECT 1'))
 
 
-def run():
+def run_session():
     from dotenv import dotenv_values
     import httpx
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-local', action='store_true', help='Kiểm tra/build local, không chạy tunnel hoặc tạo URL công khai')
+    parser.add_argument('--restart',action='store_true',help='Restart the verified Mobile session before rebuilding')
     args = parser.parse_args()
     config = {**dotenv_values(ROOT / '.env.mobile', interpolate=False), **os.environ}
     owned = []
@@ -150,8 +151,7 @@ def run():
         if not npm or not (ROOT / 'web/node_modules/vite').is_dir():
             raise RuntimeError('Thiếu Node/npm hoặc web/node_modules; cài đúng web/package-lock.json trước.')
         env = {**os.environ, 'VITE_API_URL': '/api/v1'}
-        build = subprocess.run([npm, 'run', 'build'], cwd=ROOT / 'web', env=env,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        build = subprocess.run([npm, 'run', 'build'], cwd=ROOT / 'web', env=env)
         if build.returncode:
             raise RuntimeError('Build Frontend thất bại; chạy npm --prefix web run build để xem chi tiết.')
         print('Frontend production: đã build, API cùng origin.', flush=True)
@@ -202,6 +202,9 @@ def run():
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding='utf-8', errors='replace')
             owned.append(process)
+            from runtime_launch import save_record, processes
+            ngrok_process=next(p for p in processes() if p['ProcessId']==process.pid)
+            save_record('mobile',ngrok_pid=process.pid,ngrok_created=ngrok_process['CreationDate'],public_url=gateway_config.public_url)
             def drain_agent():
                 for line in process.stdout:
                     record_agent_event(line, logger)
@@ -236,6 +239,32 @@ def run():
         logger.removeHandler(handler)
         handler.close()
 
+
+def run():
+    from runtime_launch import lock, listening, port_process, owned, read_record, fingerprint, stop_mobile
+    from dotenv import dotenv_values
+    import httpx
+    if listening(8787) and '--restart' not in sys.argv and '--check-local' not in sys.argv:
+        entries=port_process(8787)
+        if not entries or any(not owned(p,'mobile') for p in entries):
+            raise RuntimeError('Port 8787 belongs to another/unverified application; it was not stopped.')
+        record=read_record('mobile')
+        if record.get('pid')==entries[0]['ProcessId'] and record.get('created')==entries[0]['CreationDate'] and record.get('fingerprint')==fingerprint('mobile'):
+            config={**dotenv_values(ROOT/'.env.mobile',interpolate=False),**os.environ}
+            url=str(config.get('MOBILE_PUBLIC_URL') or '').rstrip('/')
+            if record.get('public_url')!=url:
+                raise RuntimeError('Mobile hostname changed; rerun mobile:qr -- --restart to rebuild the verified session.')
+            with httpx.Client(timeout=10,trust_env=False) as client:
+                headers={'ngrok-skip-browser-warning':'gateway-readiness'}
+                response=client.get(url,headers=headers,follow_redirects=False)
+                denied=client.get(url+'/api/v1/auth/me',headers=headers)
+                health=client.get('http://127.0.0.1:8000/health')
+                if response.status_code==303 and response.headers.get('location')=='/__mobile/login' and denied.status_code==401 and health.status_code==200 and health.json().get('project')=='FINTECH OCR':
+                    print('Mobile already ready; reused.\n'+url+'\n'+terminal_qr(url),flush=True)
+                    return
+    if listening(8787):stop_mobile()
+    with lock('mobile-start'):
+        run_session()
 
 if __name__ == '__main__':
     try:

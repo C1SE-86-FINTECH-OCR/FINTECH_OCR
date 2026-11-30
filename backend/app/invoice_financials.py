@@ -323,7 +323,7 @@ LABELS = (
     ('gross', r'(?:tong )?tien hang truoc (?:chiet khau|giam gia)|subtotal before discount|gross subtotal'),
     ('net', r'(?:tong )?tien (?:hang )?sau (?:chiet khau|giam gia)|net subtotal|subtotal after discount'),
     ('subtotal', r'cong tien hang|tong tien hang|tien truoc thue|tam tinh|total before tax|subtotal|sub total'),
-    ('discount', r'(?:tong )?(?:tien )?(?:chiet khau|giam gia)(?: (?:toan )?hoa don)?|(?:invoice |total |order )?discount'),
+    ('discount', r'(?:tong )?(?:tien )?(?:chiet khau(?: thuong mai)?|giam gia)(?: (?:toan )?hoa don)?|(?:invoice |total |order )?discount'),
     ('non_taxable_fee', r'(?:phu phi|phu thu)(?: dich vu)? khong chiu thue|non[ -]taxable (?:fee|surcharge)|tax exempt (?:fee|surcharge)'),
     ('taxable_fee', r'(?:phu phi|phu thu)(?: dich vu)? chiu thue|taxable (?:fee|surcharge)'),
     ('fee', r'phu phi(?: dich vu)?|phu thu(?: dich vu)?|surcharge|service charge'),

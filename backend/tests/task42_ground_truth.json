@@ -1,0 +1,254 @@
+[
+  {
+    "document_id": "NEW-VAT",
+    "review_status": "approved",
+    "expected": {
+      "document_type": "einvoice",
+      "seller_name": "Công ty TNHH Hạ tầng Minh Sa",
+      "seller_tax_code": "4800829513",
+      "invoice_number": "0042510",
+      "invoice_date": "2026-09-24",
+      "buyer_name": "Công ty Nam Hà",
+      "buyer_tax_code": "4700312560",
+      "items": [
+        {
+          "description": "Thiết bị cân tải ZK-60",
+          "quantity": 2,
+          "unit_price": 345000,
+          "amount": 690000,
+          "unit": "Cái"
+        },
+        {
+          "description": "Bộ đầu nối 40 mm",
+          "quantity": 3,
+          "unit_price": 18000,
+          "amount": 54000,
+          "unit": "Cái"
+        }
+      ],
+      "total_amount": 803520,
+      "subtotal": 744000,
+      "vat_amount": 59520,
+      "vat_rate": 8
+    },
+    "sha256": "61e1911c54e31f9be10c1aac0f1b1d138ad7ce0d2aa2c9d7355d0f273f2998ab",
+    "source": "Original create_frozen_test.py drawing inputs; visual source review; never OCR predictions",
+    "split": "development"
+  },
+  {
+    "document_id": "NEW-BILL",
+    "review_status": "approved",
+    "expected": {
+      "document_type": "bill",
+      "seller_name": "Bếp Hoa Khế",
+      "seller_tax_code": null,
+      "invoice_number": "009274",
+      "invoice_date": "2026-07-27",
+      "buyer_name": null,
+      "buyer_tax_code": null,
+      "items": [
+        {
+          "description": "Cơm gà lá chanh",
+          "quantity": null,
+          "unit_price": null,
+          "amount": 42000,
+          "unit": null
+        },
+        {
+          "description": "Trà tắc lớn",
+          "quantity": null,
+          "unit_price": null,
+          "amount": 16000,
+          "unit": null
+        }
+      ],
+      "total_amount": 58000,
+      "subtotal": null,
+      "vat_amount": null,
+      "vat_rate": null
+    },
+    "sha256": "fdc89882c63b53d05c800bbd7099573cdd702092ca163fa38b2732b94deea7da",
+    "source": "Original create_frozen_test.py drawing inputs; visual source review; never OCR predictions",
+    "split": "development"
+  },
+  {
+    "document_id": "NEW-TWO-PAGE",
+    "review_status": "approved",
+    "expected": {
+      "document_type": "einvoice",
+      "seller_name": "Meadow Pump Solutions",
+      "seller_tax_code": "5800741286",
+      "invoice_number": "MP-2067",
+      "invoice_date": "2026-09-08",
+      "buyer_name": "River Tower",
+      "buyer_tax_code": "4500289172",
+      "items": [
+        {
+          "description": "Valve repair kit AX24",
+          "quantity": 1,
+          "unit_price": 165000,
+          "amount": 165000,
+          "unit": "job"
+        },
+        {
+          "description": "Inspection service",
+          "quantity": 2,
+          "unit_price": 70000,
+          "amount": 140000,
+          "unit": "job"
+        }
+      ],
+      "total_amount": 335500,
+      "subtotal": 305000,
+      "vat_amount": 30500,
+      "vat_rate": 10
+    },
+    "sha256": "b6b7773a71f98a035031f27ec7450b264767244d1928e05c2866602a3e30dd9e",
+    "source": "Original create_frozen_test.py drawing inputs; visual source review; never OCR predictions",
+    "split": "development"
+  },
+  {
+    "document_id": "NEW-BILINGUAL",
+    "review_status": "approved",
+    "expected": {
+      "document_type": "einvoice",
+      "seller_name": "Công ty Dịch vụ Dư An",
+      "seller_tax_code": "4400913576",
+      "invoice_number": "QA-50425",
+      "invoice_date": "2026-08-02",
+      "buyer_name": "Viện Đo lường Tây Hồ",
+      "buyer_tax_code": "6600248573",
+      "items": [
+        {
+          "description": "Dịch vụ đo áp suất",
+          "quantity": 1,
+          "unit_price": 582000,
+          "amount": 582000,
+          "unit": "Lần"
+        }
+      ],
+      "total_amount": 628560,
+      "subtotal": 582000,
+      "vat_amount": 46560,
+      "vat_rate": 8
+    },
+    "sha256": "558880d7fcea6081e0daecd8fc8b8ed3ad7826832298d9f1bcb044798960f729",
+    "source": "Original create_frozen_test.py drawing inputs; visual source review; never OCR predictions",
+    "split": "development"
+  },
+  {
+    "document_id": "NEW-UNKNOWN",
+    "review_status": "approved",
+    "expected": {
+      "document_type": "unknown",
+      "seller_name": null,
+      "seller_tax_code": null,
+      "invoice_number": null,
+      "invoice_date": null,
+      "buyer_name": null,
+      "buyer_tax_code": null,
+      "items": [],
+      "total_amount": null,
+      "subtotal": null,
+      "vat_amount": null,
+      "vat_rate": null
+    },
+    "sha256": "fa6ec57db22e11b480ba134b467b4e782748b7f477b4211c025b23bf777cb322",
+    "source": "Original create_frozen_test.py drawing inputs; visual source review; never OCR predictions",
+    "split": "development"
+  },
+  {
+    "document_id": "LOCAL-SYNTHETIC-ABC",
+    "sha256": "bbd376b475865f4849c02cd60a7b97f64a5ad3368a32a6d3de9bcf5918154883",
+    "source": "Original synthetic PDF, visually reviewed and checked with native PDF text; not OCR",
+    "split": "development",
+    "expected": {
+      "document_type": "einvoice",
+      "seller_name": "CÔNG TY TNHH THIẾT BỊ MẪU ABC",
+      "seller_tax_code": "0000000001",
+      "buyer_tax_code": "0000000002",
+      "invoice_date": "2026-11-25",
+      "invoice_number": "00000001",
+      "total_amount": 27995000,
+      "subtotal": 25450000,
+      "vat_amount": 2545000,
+      "items": [
+        {
+          "description": "Máy tính xách tay",
+          "unit": "Cái",
+          "quantity": 2,
+          "unit_price": 12000000,
+          "amount": 24000000
+        },
+        {
+          "description": "Chuột không dây",
+          "unit": "Cái",
+          "quantity": 3,
+          "unit_price": 250000,
+          "amount": 750000
+        },
+        {
+          "description": "Bàn phím USB",
+          "unit": "Cái",
+          "quantity": 2,
+          "unit_price": 350000,
+          "amount": 700000
+        }
+      ]
+    }
+  },
+  {
+    "document_id": "LOCAL-SYNTHETIC-ALPHA",
+    "sha256": "2c1135ddab5a2c012b91162c511eee5e62963cb1c8e39241de0d3395211f6613",
+    "source": "Original synthetic PDF, visually reviewed and checked with native PDF text; not OCR",
+    "split": "development",
+    "expected": {
+      "document_type": "einvoice",
+      "seller_name": "CÔNG TY TNHH MẪU ALPHA",
+      "seller_tax_code": "0000000001",
+      "buyer_tax_code": "0000000002",
+      "invoice_date": "2026-11-26",
+      "invoice_number": "00001234",
+      "total_amount": 8470000,
+      "subtotal": 7700000,
+      "vat_amount": 770000,
+      "items": [
+        {
+          "description": "Máy in văn phòng",
+          "unit": "Cái",
+          "quantity": 2,
+          "unit_price": 1500000,
+          "amount": 3000000
+        },
+        {
+          "description": "Giấy in A4",
+          "unit": "Ram",
+          "quantity": 5,
+          "unit_price": 120000,
+          "amount": 600000
+        },
+        {
+          "description": "Mực in laser",
+          "unit": "Hộp",
+          "quantity": 3,
+          "unit_price": 850000,
+          "amount": 2550000
+        },
+        {
+          "description": "Bàn phím USB",
+          "unit": "Cái",
+          "quantity": 4,
+          "unit_price": 275000,
+          "amount": 1100000
+        },
+        {
+          "description": "Bìa hồ sơ",
+          "unit": "Cái",
+          "quantity": 10,
+          "unit_price": 45000,
+          "amount": 450000
+        }
+      ]
+    }
+  }
+]

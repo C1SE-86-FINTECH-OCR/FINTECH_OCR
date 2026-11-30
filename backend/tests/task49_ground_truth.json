@@ -1,0 +1,515 @@
+[
+  {
+    "source_invoice_id": 49,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH THƯƠNG MẠI VIỆT HƯNG",
+      "buyer_name": "CÔNG TY TNHH GIẢI PHÁP TÍN PHÁT",
+      "seller_tax_code": "0408877665",
+      "buyer_tax_code": "0317788990",
+      "invoice_number": "0004119",
+      "invoice_symbol": "NG/26E",
+      "subtotal": "2550000",
+      "vat_amount": "204000",
+      "total_amount": "2754000",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Bộ phát WiFi",
+          "unit": "Bộ",
+          "quantity": "2",
+          "unit_price": "850000",
+          "amount": "1700000"
+        },
+        {
+          "description": "Cáp mạng",
+          "unit": "Mét",
+          "quantity": "10",
+          "unit_price": "35000",
+          "amount": "350000"
+        },
+        {
+          "description": "Công lắp đặt",
+          "unit": "Lần",
+          "quantity": "1",
+          "unit_price": "500000",
+          "amount": "500000"
+        }
+      ]
+    },
+    "sha256": "200b0b350a00f0d151622df1ed69bc85bf7a77bc3e12ad2e990b96a634a39657",
+    "before": {
+      "seller_name": "hàng",
+      "buyer_name": "bằng ˆ",
+      "seller_tax_code": null,
+      "buyer_tax_code": null,
+      "invoice_number": "00041",
+      "invoice_symbol": null,
+      "subtotal": "2550000",
+      "vat_amount": null,
+      "total_amount": null,
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 50,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY CP THƯƠNG MẠI VÀ DỊCH VỤ THÀNH ĐẠT",
+      "buyer_name": "CÔNG TY TNHH ĐẦU TƯ MINH PHÁT",
+      "seller_tax_code": "0405566123",
+      "buyer_tax_code": "0314455123",
+      "invoice_number": "0003141",
+      "invoice_symbol": "CK/26E",
+      "subtotal": "8000000",
+      "vat_amount": "608000",
+      "total_amount": "8208000",
+      "vat_rate": "8",
+      "discount_amount": "400000",
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy quét tài liệu",
+          "unit": "Cái",
+          "quantity": "1",
+          "unit_price": "5200000",
+          "amount": "5200000"
+        },
+        {
+          "description": "Phần mềm OCR",
+          "unit": "Bản quyền",
+          "quantity": "1",
+          "unit_price": "2400000",
+          "amount": "2400000"
+        },
+        {
+          "description": "Dịch vụ triển khai",
+          "unit": "Gói",
+          "quantity": "1",
+          "unit_price": "400000",
+          "amount": "400000"
+        }
+      ]
+    },
+    "sha256": "635ffb4bcfb58875070674e992d75b5405ea67ea39b6023cbf6dcadaa9610324",
+    "before": {
+      "seller_name": "hàng",
+      "buyer_name": null,
+      "seller_tax_code": "0405566123",
+      "buyer_tax_code": "0314455123",
+      "invoice_number": "0003141",
+      "invoice_symbol": "CK/26E",
+      "subtotal": "8000000",
+      "vat_amount": "608000",
+      "total_amount": null,
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 51,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH PHÂN PHỐI THIẾT BỊ VĂN PHÒNG HƯNG AN",
+      "buyer_name": "CÔNG TY TNHH THƯƠNG MẠI SỐ ĐÔ THỊ",
+      "seller_tax_code": "0407788991",
+      "buyer_tax_code": "0316677889",
+      "invoice_number": "0002215",
+      "invoice_symbol": "ML/26E",
+      "subtotal": "4685000",
+      "vat_amount": "374800",
+      "total_amount": "5059800",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Giấy A4",
+          "unit": "ream",
+          "quantity": "20",
+          "unit_price": "68000",
+          "amount": "1360000"
+        },
+        {
+          "description": "Bút bi xanh",
+          "unit": "hộp",
+          "quantity": "5",
+          "unit_price": "45000",
+          "amount": "225000"
+        },
+        {
+          "description": "Kẹp giấy",
+          "unit": "hộp",
+          "quantity": "10",
+          "unit_price": "18000",
+          "amount": "180000"
+        },
+        {
+          "description": "File hồ sơ",
+          "unit": "cái",
+          "quantity": "30",
+          "unit_price": "12000",
+          "amount": "360000"
+        },
+        {
+          "description": "Máy tính cầm tay",
+          "unit": "cái",
+          "quantity": "3",
+          "unit_price": "220000",
+          "amount": "660000"
+        },
+        {
+          "description": "Mực in laser",
+          "unit": "hộp",
+          "quantity": "2",
+          "unit_price": "950000",
+          "amount": "1900000"
+        }
+      ]
+    },
+    "sha256": "3c08de9059cae67bb7d919933cfeb5626b69c877179a73434b6725f78d20712e",
+    "before": {
+      "seller_name": "hàng",
+      "buyer_name": "hàng",
+      "seller_tax_code": null,
+      "buyer_tax_code": null,
+      "invoice_number": "0002215",
+      "invoice_symbol": null,
+      "subtotal": "4685000",
+      "vat_amount": "374800",
+      "total_amount": "5059800",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 52,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH THƯƠNG MẠI MINH LONG",
+      "buyer_name": "CÔNG TY CP GIẢI PHÁP DỮ LIỆU NAM Á",
+      "seller_tax_code": "0403344556",
+      "buyer_tax_code": "0312233445",
+      "invoice_number": "0001314",
+      "invoice_symbol": "XML/26E",
+      "subtotal": "6150000",
+      "vat_amount": "615000",
+      "total_amount": "6765000",
+      "vat_rate": "10",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy in laser HP LaserJet Pro M404dn",
+          "unit": "Chiếc",
+          "quantity": "2",
+          "unit_price": "2500000",
+          "amount": "5000000"
+        },
+        {
+          "description": "Hộp mực HP 76A (CF276A)",
+          "unit": "Hộp",
+          "quantity": "1",
+          "unit_price": "1150000",
+          "amount": "1150000"
+        }
+      ]
+    },
+    "sha256": "17af051d5515d2b6179ecc5fefc1be82b2f1e278210cec359a4af009023ccd26",
+    "before": {
+      "seller_name": null,
+      "buyer_name": null,
+      "seller_tax_code": null,
+      "buyer_tax_code": null,
+      "invoice_number": null,
+      "invoice_symbol": null,
+      "subtotal": null,
+      "vat_amount": null,
+      "total_amount": null,
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": null,
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 53,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH TM DV PHÚC THỊNH",
+      "buyer_name": "CÔNG TY TNHH DU LỊCH HOÀNG GIA",
+      "seller_tax_code": "0315566778",
+      "buyer_tax_code": "0402233445",
+      "invoice_number": "0000912",
+      "invoice_symbol": "SC/26E",
+      "subtotal": "3550000",
+      "vat_amount": "284000",
+      "total_amount": "3834000",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy in hóa đơn",
+          "unit": "Cái",
+          "quantity": "1",
+          "unit_price": "2800000",
+          "amount": "2800000"
+        },
+        {
+          "description": "Mực in",
+          "unit": "Hộp",
+          "quantity": "3",
+          "unit_price": "150000",
+          "amount": "450000"
+        },
+        {
+          "description": "Lắp đặt",
+          "unit": "Lần",
+          "quantity": "1",
+          "unit_price": "300000",
+          "amount": "300000"
+        }
+      ]
+    },
+    "sha256": "2bba24d390f33529dff368d45f16231cdc8dfc652aba3e72f9e21d8a5df726e9",
+    "before": {
+      "seller_name": "hàng",
+      "buyer_name": null,
+      "seller_tax_code": "0315566778",
+      "buyer_tax_code": "0402233445",
+      "invoice_number": "0000912",
+      "invoice_symbol": "SC/26E",
+      "subtotal": "3550000",
+      "vat_amount": "284000",
+      "total_amount": "3834000",
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 54,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH GIẢI PHÁP SỐ BIỂN XANH",
+      "buyer_name": "CÔNG TY CP DỊCH VỤ HÀNH CHÍNH HƯNG THỊNH",
+      "seller_tax_code": "0401122334",
+      "buyer_tax_code": "0304455667",
+      "invoice_number": "0000789",
+      "invoice_symbol": "PD/26E",
+      "subtotal": "5400000",
+      "vat_amount": "432000",
+      "total_amount": "5832000",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy chấm công",
+          "unit": "Cái",
+          "quantity": "1",
+          "unit_price": "4200000",
+          "amount": "4200000"
+        },
+        {
+          "description": "Dịch vụ bảo trì 12 tháng",
+          "unit": "Gói",
+          "quantity": "1",
+          "unit_price": "1200000",
+          "amount": "1200000"
+        }
+      ]
+    },
+    "sha256": "1b6fcfef054ce1e840a82272b63c630737c483cc948192fe03cc6fcd86b9de03",
+    "before": {
+      "seller_name": "CÔNG TY TNHH GIẢI PHÁP SỐ BIỂN XANH",
+      "buyer_name": "CÔNG TY CP DỊCH VỤ HÀNH CHÍNH HƯNG THỊNH",
+      "seller_tax_code": "0401122334",
+      "buyer_tax_code": "0304455667",
+      "invoice_number": "0000789",
+      "invoice_symbol": "PD/26E",
+      "subtotal": "5400000",
+      "vat_amount": null,
+      "total_amount": null,
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 55,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY CP THIẾT BỊ KỸ THUẬT SÔNG HÀN",
+      "buyer_name": "CÔNG TY TNHH PHẦN MỀM NAM VIỆT",
+      "seller_tax_code": "0401987654",
+      "buyer_tax_code": "0319988776",
+      "invoice_number": "0000456",
+      "invoice_symbol": "AB/26E",
+      "subtotal": "6700000",
+      "vat_amount": "670000",
+      "total_amount": "7370000",
+      "vat_rate": "10",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy quét mã vạch",
+          "unit": "Cái",
+          "quantity": "2",
+          "unit_price": "1200000",
+          "amount": "2400000"
+        },
+        {
+          "description": "Phần mềm quản lý kho",
+          "unit": "Gói",
+          "quantity": "1",
+          "unit_price": "3500000",
+          "amount": "3500000"
+        },
+        {
+          "description": "Dịch vụ cài đặt",
+          "unit": "Lần",
+          "quantity": "1",
+          "unit_price": "800000",
+          "amount": "800000"
+        }
+      ]
+    },
+    "sha256": "6719ee1e0d88f0cf2749f8737532361655a85463900333b06fd6f6e7094643e2",
+    "before": {
+      "seller_name": "CONG TY CP THIET BI KY THUAT SONG HAN",
+      "buyer_name": "CÔNG TY TNHH PHAN MEM NAM VIET",
+      "seller_tax_code": "0401987654",
+      "buyer_tax_code": "0319988776",
+      "invoice_number": null,
+      "invoice_symbol": "AB/26E",
+      "subtotal": "6700000",
+      "vat_amount": null,
+      "total_amount": null,
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 56,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "MINH ANH MART",
+      "buyer_name": null,
+      "seller_tax_code": null,
+      "buyer_tax_code": null,
+      "invoice_number": "BL-2031",
+      "invoice_symbol": null,
+      "subtotal": "78000",
+      "vat_amount": null,
+      "total_amount": "78000",
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Nước suối",
+          "unit": null,
+          "quantity": "3",
+          "unit_price": "10000",
+          "amount": "30000"
+        },
+        {
+          "description": "Bánh quy",
+          "unit": null,
+          "quantity": "2",
+          "unit_price": "18000",
+          "amount": "36000"
+        },
+        {
+          "description": "Khăn giấy",
+          "unit": null,
+          "quantity": "1",
+          "unit_price": "12000",
+          "amount": "12000"
+        }
+      ]
+    },
+    "sha256": "d80ff5510e264f1185996b33d3c01c9c0eaab811fce076b148999f006043aece",
+    "before": {
+      "seller_name": null,
+      "buyer_name": null,
+      "seller_tax_code": null,
+      "buyer_tax_code": null,
+      "invoice_number": "BL-2031",
+      "invoice_symbol": null,
+      "subtotal": null,
+      "vat_amount": null,
+      "total_amount": "78000",
+      "vat_rate": null,
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  },
+  {
+    "source_invoice_id": 57,
+    "review_basis": "Original image visually reviewed in Task 4.8; development regression, not held-out.",
+    "expected": {
+      "seller_name": "CÔNG TY TNHH THƯƠNG MẠI AN PHÚC",
+      "buyer_name": "Khách lẻ",
+      "seller_tax_code": "0312345678",
+      "buyer_tax_code": null,
+      "invoice_number": "0000123",
+      "invoice_symbol": "AA/26E",
+      "subtotal": "2750000",
+      "vat_amount": "220000",
+      "total_amount": "2970000",
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": [
+        {
+          "description": "Máy in nhiệt",
+          "unit": "cái",
+          "quantity": "1",
+          "unit_price": "2500000",
+          "amount": "2500000"
+        },
+        {
+          "description": "Giấy in hóa đơn",
+          "unit": "cuộn",
+          "quantity": "10",
+          "unit_price": "25000",
+          "amount": "250000"
+        }
+      ]
+    },
+    "sha256": "3e3509a93918d72f8ac503ee4e20bd0a7ad16041232651f74817c87cb05a5ef4",
+    "before": {
+      "seller_name": null,
+      "buyer_name": null,
+      "seller_tax_code": "0312345678",
+      "buyer_tax_code": null,
+      "invoice_number": "0000123",
+      "invoice_symbol": "AA/26E",
+      "subtotal": "2750",
+      "vat_amount": null,
+      "total_amount": null,
+      "vat_rate": "8",
+      "discount_amount": null,
+      "invoice_date": "2026-11-30",
+      "items": []
+    }
+  }
+]

@@ -66,11 +66,11 @@ def _preprocess(image):
             for x0, y0, x1, y1 in lines[:, 0]:
                 angle = degrees(atan2(float(y1 - y0), float(x1 - x0)))
                 angle = (angle + 90) % 180 - 90
-                if abs(angle) <= 5:
+                if abs(angle) <= 12:
                     angles.append(angle)
         angle = median(angles) if len(angles) >= 3 else 0.0
         agreement = angles and median(abs(value - angle) for value in angles) <= .5
-        rotated = bool(agreement and .2 <= abs(angle) <= 5)
+        rotated = bool(agreement and .2 <= abs(angle) <= 12)
         if rotated:
             # Expand the canvas to preserve edges of the original document.
             matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1.0)
