@@ -4,6 +4,7 @@ Importing this module does not create a client or make network requests.
 Gemini requires explicit startup configuration and external-transfer approval.
 """
 from contextlib import suppress, contextmanager
+from .system_health import observe
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -341,6 +342,7 @@ class GeminiProvider:
                     _transport_step('retry_wait', retry_http_status=status)
                     sleep(delay)
 
+    @observe('gemini')
     def _extract_once(self, request: dict, *, timeout_seconds: float) -> str:
         # Missing SDK/configuration must fall back to OCR, not prevent startup.
         _transport_step('sdk_import')

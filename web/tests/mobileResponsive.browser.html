@@ -22,6 +22,7 @@ window.fetch=async(input,options={})=>{
  if(!url.pathname.startsWith('/api/v1/'))return resourceFetch(input,options);
  const p=url.pathname.replace(/^\/api\/v1/,'');
  if(p==='/auth/me'||p==='/profile')data=user;
+ else if(p==='/system/health'){window.mobileHealthRequests=(window.mobileHealthRequests||0)+1;data={state:'unknown',checked_at:'2026-01-01T00:00:00Z',services:role==='employee'?{}:Object.fromEntries((role==='admin'?['backend','database','ocr','gemini','tax','mobile']:['backend','ocr','gemini','tax']).map(key=>[key,{state:'unknown',reason:role==='admin'?'no_recent_observation':undefined}]))};}
  else if(p==='/dashboard/summary')data={total_invoices:1,approved:0,pending:1,rejected:0,total_amount:'20000000.01',monthly_totals:[]};
  else if(p==='/invoices')data=[invoice];
  else if(p==='/profile/invoices')data={items:[invoice],total:1,limit:12,offset:0};
@@ -56,6 +57,22 @@ window.mobileProbe=()=>{
 };
 window.mobileInteractions=async()=>{
  const pause=()=>new Promise(r=>setTimeout(r,240)),result={};
+ if(route==='/login'){
+  const input=document.querySelector('input[name="login-password"]'),toggle=document.querySelector('.login-password-toggle');
+  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+  setter.call(input,'isolated-visible-password');input.dispatchEvent(new Event('input',{bubbles:true}));await pause();
+  result.passwordHiddenInitially=input.type==='password';
+  const height=input.getBoundingClientRect().height;
+  toggle.click();await pause();
+  result.passwordVisible=input.type==='text'&&input.value==='isolated-visible-password'&&toggle.getAttribute('aria-pressed')==='true';
+  toggle.click();await pause();
+  result.passwordHiddenAgain=input.type==='password'&&input.value==='isolated-visible-password'&&input.getBoundingClientRect().height===height;
+  result.toggleDoesNotSubmit=toggle.type==='button';
+ }
+ if(route==='/'){
+  const sidebar=document.querySelector('.app-shell .sidebar'),active=sidebar.querySelector('.nav-item.active');
+  result.sidebarPalette=getComputedStyle(sidebar).backgroundColor==='rgb(30, 31, 36)'&&getComputedStyle(active).backgroundColor==='rgb(53, 55, 63)'&&getComputedStyle(active).color==='rgb(255, 255, 255)';
+ }
  if(route==='/'&&innerWidth<=1024){
   const button=document.querySelector('.menu-btn');button.click();await pause();
   result.menuOpen=button.getAttribute('aria-expanded')==='true'&&document.querySelector('.sidebar').getBoundingClientRect().left>=-1&&document.body.style.overflow==='hidden';

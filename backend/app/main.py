@@ -2563,3 +2563,11 @@ def delete_conversation(conv_id:int,db:Session=Depends(db_session),user=Depends(
     db.delete(c)
     db.commit()
     return {'status':'deleted'}
+
+
+@app.get('/api/v1/system/health')
+def system_health_status(response:Response,user=Depends(current_user)):
+    from .system_health import snapshot, for_role
+    response.headers['Cache-Control']='no-store'
+    response.headers['Vary']='Authorization'
+    return for_role(snapshot(engine), user.role)
