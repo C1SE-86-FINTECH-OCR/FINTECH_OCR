@@ -209,4 +209,16 @@
 .invoice-original-values dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .invoice-save-bar { flex-wrap: wrap; }
 .invoice-save-bar .btn { min-height: 42px; }
+.invoice-vision-panel { grid-column: 1 / -1; min-width: 0; padding: clamp(14px, 3vw, 22px); }
+.invoice-vision-heading, .invoice-vision-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.invoice-vision-heading { justify-content: space-between; margin-bottom: 8px; }
+.invoice-vision-heading h3, .invoice-vision-cell h4 { margin: 0; }
+.invoice-vision-panel p { margin: 8px 0; overflow-wrap: anywhere; }
+.invoice-vision-cell { border-top: 1px solid #e3e8ee; padding: 14px 0; }
+.invoice-vision-cell:last-child { padding-bottom: 0; }
+.invoice-vision-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.invoice-vision-comparison div { border-radius: 8px; padding: 10px; background: #f2f5f9; }
+.invoice-vision-comparison dt { font-weight: 600; }
+.invoice-vision-comparison dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .invoice-vision-comparison { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) { .invoice-save-bar .btn { width:100%; } }

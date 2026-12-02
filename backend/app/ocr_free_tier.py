@@ -357,6 +357,15 @@ def _unique_object(pairs):
 
 
 def load_approved_documents(manifest_path):
+    return _load_document_manifest(manifest_path, 'external_transfer_approved')
+
+
+def load_approved_vision_images(manifest_path):
+    """Image grants are explicit and cannot be read from a text manifest."""
+    return _load_document_manifest(manifest_path, 'image_transfer_approved')
+
+
+def _load_document_manifest(manifest_path, transfer_key):
     """Load hashes/permission references only, never the original documents.
 
     Absence/invalidity disables Gemini registration. An empty documents list is
@@ -372,8 +381,7 @@ def load_approved_documents(manifest_path):
             or not isinstance(payload['documents'], list)):
         raise ValueError('Free Tier manifest must contain a documents list')
     approved = {}
-    required = {'sha256', 'data_class', 'non_sensitive_confirmed',
-                'external_transfer_approved', 'approval_reference'}
+    required = {'sha256', 'data_class', 'non_sensitive_confirmed', transfer_key, 'approval_reference'}
     for entry in payload['documents']:
         if not isinstance(entry, dict) or set(entry) != required:
             raise ValueError('Invalid Free Tier document approval')
@@ -382,7 +390,7 @@ def load_approved_documents(manifest_path):
         if (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-fA-F]{64}', digest)
                 or entry['data_class'] not in ('sample', 'approved_non_sensitive')
                 or entry['non_sensitive_confirmed'] is not True
-                or entry['external_transfer_approved'] is not True
+                or entry[transfer_key] is not True
                 or not isinstance(reference, str) or not reference.strip()):
             raise ValueError('Free Tier document lacks non-sensitive data approval')
         digest = digest.lower()

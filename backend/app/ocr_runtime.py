@@ -231,6 +231,9 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
                'failure_stage': optional_stage, 'error_kind': 'integration_error'}
         warnings = [{'code': 'LLM_FALLBACK_TO_OCR', 'reason': 'integration_error',
                      **safe_llm_diagnostics(llm), 'requires_review': True}]
+    if metadata.get('retail'):
+        # The retail amount roles were linked to printed labels locally.
+        fields = {**fields, **{key: result.fields.get(key) for key in ('subtotal', 'total_amount')}}
     findings.extend(warnings)
     try:
         review = arithmetic_rules(fields, items, financial)
@@ -285,6 +288,11 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
             state = 'not_observed'
         states[key] = {'state':state,'source_format':source_format}
     metadata['field_observations'] = states
+    if metadata.get('retail'):
+        for model_key, receipt_key in (('subtotal', 'pre_tax_amount'), ('total_amount', 'payable_amount')):
+            state = metadata['retail']['fields'][receipt_key]['state']
+            states[model_key] = {'state': 'uncertain' if state == 'conflict' else state,
+                                 'source_format': source_format}
     for role,observation in metadata.get('tax_identity',{}).get('roles',{}).items():
         if observation.get('value') != fields.get(role+'_tax_code'):
             # Reference-invoice filtering or optional stages may have rejected a
@@ -295,6 +303,9 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
             metadata['requires_review']=True
         metadata['field_observations'][role+'_tax_code']={
             'state':observation['state'],'source_format':source_format}
+    if metadata.get('used_pipeline') == 'current':
+        from .ocr_assistance import assess_vision_assistance
+        metadata['vision_assistance'] = assess_vision_assistance(result.fields, result.items, metadata)
     return OCRResult(fields, items, result.raw_text, result.method, metadata)
 
 
@@ -476,6 +487,7 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
                         raw+='\n'+layout_text
                         metadata={**(metadata or {}),'evidence':{'pages':[{'page':1,'source':'image-ocr',
                             'coordinate_space':'OpenCV prepared raster pixels','raw_text':layout_text,
+                            'raster_size':list(prepared.size),
                             'boxes':[{'text':str(w[4]),'polygon':[[w[0],w[1]],[w[2],w[1]],[w[2],w[3]],[w[0],w[3]]]} for w in observed.get('words',[])]}]}}
                         fields.update(extraction.spatial_party_fields(observed.get('words', [])))
                         fields.update(extraction.read_party_name_regions(prepared,observed.get('words',[]),fields))
@@ -508,6 +520,14 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
             metadata = {**(metadata or {}), 'requested_pipeline': pipeline, 'used_pipeline': 'current',
                         'findings': [*(metadata or {}).get('findings', []), *coverage],
                         'coverage_incomplete': True, 'requires_review': True}
+        if ext in ('jpg', 'jpeg', 'png', 'pdf'):
+            from .retail_receipt import extract_retail, reread_image_cells
+            read_cells = (lambda requests: reread_image_cells(data, requests)) if ext != 'pdf' and reader is extraction.text_from_file else None
+            retail = extract_retail(raw, fields, rows, (metadata.get('evidence') or {}).get('pages', []),
+                                    read_cells=read_cells)
+            if retail is not None:
+                fields, rows, metadata['retail'], retail_findings = retail
+                metadata['findings'] = [*metadata.get('findings', []), *retail_findings]
         from .tax_identity import tax_identity
         identity = tax_identity(raw, pages=pdf_evidence.get('pages') if pdf_evidence else tax_pages,
             structured=fields if ext=='xml' else None, source_format=ext,

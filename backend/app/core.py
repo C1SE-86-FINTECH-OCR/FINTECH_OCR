@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     ocr_hybrid_fallback: bool = True
     # Invoice extraction only. The independent Gemini chatbot is unaffected.
     ocr_invoice_gemini_enabled: bool = False
+    gemini_vision_enabled: bool = False
+    gemini_vision_allow_image_transfer: bool = False
+    gemini_vision_model: str = 'gemini-3.1-flash-lite'
+    gemini_vision_manifest: str | None = None
     ocr_hybrid_max_pages: int = Field(default=12, ge=1, le=12)
     # Separate, opt-in development route; never grants G13 acceptance.
     ocr_local_preview_enabled: bool = False

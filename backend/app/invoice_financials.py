@@ -57,12 +57,13 @@ def reference_line_indices(lines):
     return ignored
 
 
-def current_document_text(raw):
+def current_document_text(raw, *, preserve_line_gaps=False):
     pages = []
     for page in (raw or '').split('\f'):
         lines = page.splitlines()
         ignored = reference_line_indices(lines)
-        pages.append('\n'.join(line for index, line in enumerate(lines) if index not in ignored))
+        pages.append('\n'.join('' if index in ignored else line for index, line in enumerate(lines)
+                               if preserve_line_gaps or index not in ignored))
     return '\f'.join(pages)
 
 

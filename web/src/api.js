@@ -6,10 +6,11 @@ export const authStore = {get:()=>token,set:(next)=>{token=next; if(next)localSt
 export async function api(path,{method='GET',body,headers={},raw=false,signal}={}) {
  const h={...(token?{Authorization:`Bearer ${token}`}:{}) ,...headers};
  if(body && !(body instanceof FormData))h['Content-Type']='application/json';
+ const requestBody=body?(body instanceof FormData?body:JSON.stringify(body)):undefined;
  let response;
- try { response=await fetch(ROOT+invoiceReadPath(path,method),{method,headers:h,signal,body:body?(body instanceof FormData?body:JSON.stringify(body)):undefined}); }
- catch{ throw new Error('Không kết nối được hệ thống. Hãy kiểm tra mạng hoặc đăng nhập lại khi phiên truy cập hết hạn.');}
- if(!response.ok){let json;try{json=await response.json()}catch{};const msg=typeof json?.detail==='string'?json.detail:Array.isArray(json?.detail)?json.detail.map(x=>x.msg).join('; '):`HTTP ${response.status}`;throw new Error(msg)}
+ try { response=await fetch(ROOT+invoiceReadPath(path,method),{method,headers:h,signal,body:requestBody}); }
+ catch{ throw Object.assign(new Error('Không kết nối được hệ thống. Hãy kiểm tra mạng hoặc đăng nhập lại khi phiên truy cập hết hạn.'), {code:'network_error'});}
+ if(!response.ok){let json;try{json=await response.json()}catch{};const msg=typeof json?.detail==='string'?json.detail:Array.isArray(json?.detail)?json.detail.map(x=>x.msg).join('; '):`HTTP ${response.status}`;throw Object.assign(new Error(msg), {status:response.status})}
  return raw?response:response.status===204?null:response.json();
 }
 export const money = n => `${Number(n||0).toLocaleString('vi-VN',{maximumFractionDigits:0})} đ`;

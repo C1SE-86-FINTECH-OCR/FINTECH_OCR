@@ -1,0 +1,11 @@
+{
+  "documents": [
+    {
+      "sha256": "FD5700B9D8EE099709FE662DB481B29C896874047906FB0DE8FFD919BD2824D4",
+      "data_class": "sample",
+      "non_sensitive_confirmed": true,
+      "image_transfer_approved": true,
+      "approval_reference": "DEMO-601-OPERATOR-APPROVAL-2026-12-02"
+    }
+  ]
+}

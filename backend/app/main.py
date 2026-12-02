@@ -35,7 +35,10 @@ from .risk_checks import assess_invoice_risks
 from .ocr_runtime import extract_document, _storage_decimal
 from .ocr_confidence import assess_confidence
 from .ocr_llm import configure_gemini_from_settings, safe_llm_diagnostics
-from .ocr_free_tier import automatic_document_approval, automatic_policy_status
+from .invoice_vision import (
+    InvoiceVisionRequest, InvoiceVisionSelection, request_invoice_vision,
+    validate_vision_selection, vision_detail, vision_revision, vision_rows,
+)
 from . import gemini_chat
 from .invoice_verification import verification_report, image_fingerprint
 from . import finance
@@ -190,7 +193,7 @@ def excel_text(v):
     value=''.join(' ' if char in '\t\r\n' else '' if unicodedata.category(char) in ('Cc','Cf') else char for char in value)
     if value.lstrip().startswith(('=','+','-','@')):return "'"+value
     return value
-def inv_ser(i,db,details=False):
+def inv_ser(i,db,details=False, *, viewer=None):
     f=i.source_file
     source_type=_phase2_read_optional(db,'invoices',i.id,'source_type')
     payload={'id':i.id,'file_id':i.file_id,'filename':f.original_filename,'uploaded_by':f.uploaded_by,'invoice_number':i.invoice_number,'invoice_symbol':i.invoice_symbol,'invoice_date':i.invoice_date.isoformat() if i.invoice_date else None,'seller_name':i.seller_name,'seller_tax_code':i.seller_tax_code,'buyer_name':i.buyer_name,'buyer_tax_code':i.buyer_tax_code,'currency':i.currency,'subtotal':decimal(i.subtotal),'vat_rate':decimal(i.vat_rate),'vat_amount':decimal(i.vat_amount),'total_amount':decimal(i.total_amount),'confidence_score':i.confidence_score,'validation_status':i.validation_status,'approval_status':i.approval_status,'lookup_status':i.lookup_status,'document_type':i.document_type,'source_type':source_type,'qr_url':i.qr_url,'created_at':i.created_at.isoformat() if i.created_at else None,'updated_at':i.updated_at.isoformat() if i.updated_at else None}
@@ -218,9 +221,17 @@ def inv_ser(i,db,details=False):
         payload['items']=[{'id':x.id,'line_no':x.line_no,'description':x.description,'unit':x.unit,'quantity':decimal(x.quantity),'unit_price':decimal(x.unit_price),'amount':decimal(x.amount)} for x in invoice_rows]
         for row,original in zip(payload['items'],invoice_rows):
             row['exact_values']={key:str(getattr(original,key)) if getattr(original,key) is not None else None for key in ('quantity','unit_price','amount')}
-        latest_extraction=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id).order_by(desc(ExtractionRun.id)).limit(1))
-        payload['extraction_state']={'status':latest_extraction.status,'method':latest_extraction.method} if latest_extraction else {'status':'not_available','method':None}
+        latest_extraction=source_run
+        payload['extraction_state']={'status':latest_extraction.status,'method':latest_extraction.method,
+                                     'run_id':latest_extraction.id} if latest_extraction else {'status':'not_available','method':None}
         metadata=(latest_extraction.extracted_json or {}).get('_ocr') if latest_extraction else None
+        if (viewer is not None and viewer.role=='employee' and f.uploaded_by==viewer.id
+                and isinstance(metadata, dict) and metadata.get('vision_assistance') is not None):
+            vision_editable=(i.approval_status in ('draft','rejected') and i.validation_status!='error'
+                             and not travel.invoice_locked(db,i.id))
+            vision=vision_detail(db,i,latest_extraction,invoice_rows,editable=vision_editable,
+                                 settings=settings,storage_root=storage_dir)
+            if vision is not None:payload['vision_assistance']=vision
         if not metadata and latest_extraction and latest_extraction.status=='failed':
             metadata={'used_pipeline':'none','reason':'extraction_failed','requires_review':True}
         if metadata:
@@ -393,6 +404,7 @@ class UpdateInvoice(BaseModel):
     discount_amount:Decimal|None=Field(default=None,ge=0,allow_inf_nan=False)
     confirm_extraction:bool=False
     items:list[InvoiceItemInput]|None=None
+    vision_selection:InvoiceVisionSelection|None=None
     @field_validator('subtotal','vat_rate','vat_amount','total_amount','discount_amount',mode='before')
     @classmethod
     def numeric_storage_precision(cls,value,info):
@@ -931,7 +943,7 @@ def send_invoice_message(invoice_id: int, body: InvoiceMessageInput, db: Session
 
 @app.get('/api/v1/invoices/{invoice_id}')
 def invoice_detail(invoice_id:int,db:Session=Depends(db_session),user=Depends(current_user)):
-    return inv_ser(invoice_allowed(db,user,invoice_id),db,True)
+    return inv_ser(invoice_allowed(db,user,invoice_id),db,True,viewer=user)
 @app.get('/api/v1/tax-verification')
 def tax_verification(tax_code:str=Query(min_length=10,max_length=20),user=Depends(current_user)):
     return verify_tax_code(tax_code)
@@ -956,6 +968,11 @@ def invoice_tax_verification(invoice_id:int,db:Session=Depends(db_session),user=
         if correction is not None:fields.pop('tax_identity',None)
     result=verification_context(fields,refresh=True)
     if run:
+        run=db.scalar(select(ExtractionRun).where(ExtractionRun.id==run.id).with_for_update()
+                      .execution_options(populate_existing=True))
+    if run:
+        original=run.extracted_json or {}
+        metadata=original.get('_ocr') or {}
         history=list(metadata.get('tax_verification_history',[]))
         prior=metadata.get('tax_verification')
         if prior:history.append(prior)
@@ -1051,7 +1068,8 @@ def approval_risk_summary(db:Session=Depends(db_session),user=Depends(require_ro
 def record_risk_assessment(invoice_id:int,db:Session=Depends(db_session),user=Depends(require_roles('accountant','admin'))):
     invoice=invoice_allowed(db,user,invoice_id)
     report=invoice_verification_report(invoice_id,db,user)
-    run=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==invoice.id).order_by(desc(ExtractionRun.id)).limit(1))
+    run=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==invoice.id).order_by(desc(ExtractionRun.id))
+                  .limit(1).with_for_update().execution_options(populate_existing=True))
     if not run:fail('No extraction evidence available',409)
     original=run.extracted_json or {};metadata=original.get('_ocr') or {}
     snapshot={**report['risk'],'reviewed_by':user.id,'assessment_origin':'review'}
@@ -1116,9 +1134,26 @@ def invoice_thumbnail(invoice_id:int,db:Session=Depends(db_session),user=Depends
     fail('Äá»‹nh dáº¡ng file khÃ´ng há»— trá»£ thumbnail',415)
 @app.get('/api/v1/invoices/upload/options')
 def invoice_upload_options(user=Depends(require_roles('employee'))):
-    available, reason = automatic_policy_status(settings, user.id, getattr(app.state, 'ocr_llm_configuration', {}))
-    return {'gemini_available': available, 'reason': reason,
+    return {'gemini_available': False, 'reason': 'invoice_local_only',
             'pipeline': settings.effective_ocr_pipeline, 'development_preview': settings.ocr_local_preview_enabled}
+
+@app.post('/api/v1/invoices/{invoice_id}/vision-proposals')
+def invoice_vision_proposal(invoice_id:int, body:InvoiceVisionRequest, db:Session=Depends(db_session),
+                            user=Depends(require_roles('employee'))):
+    def load_invoice():
+        invoice=invoice_allowed(db,user,invoice_id)
+        invoice=db.scalar(select(Invoice).where(Invoice.id==invoice.id).with_for_update()
+                          .execution_options(populate_existing=True))
+        if invoice is None:
+            fail('invoice_unavailable',404)
+        if (invoice.document_type!='bill' or invoice.approval_status not in ('draft','rejected')
+                or invoice.validation_status=='error' or travel.invoice_locked(db,invoice_id)):
+            fail('vision_invoice_not_editable',409)
+        return invoice
+
+    return request_invoice_vision(db,body,settings=settings,storage_root=storage_dir(),
+                                  load_invoice=load_invoice,user_id=user.id,
+                                  get_revision=lambda invoice,run:vision_revision(invoice,run,vision_rows(db,invoice.id)))
 
 @app.post('/api/v1/invoices/upload',status_code=201)
 async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session),user=Depends(require_roles('employee'))):
@@ -1142,20 +1177,7 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
         db.add(f);db.flush()
         i=Invoice(file_id=f.id,document_type='unknown',lookup_status='not_checked',validation_status='needs_review')
         db.add(i);db.flush()
-        web_approval = None
-        if ext == 'xml':
-            # XML is parsed locally; never request an external-processing grant.
-            policy_status = 'xml_local_only'
-        elif not settings.ocr_invoice_gemini_enabled:
-            policy_status = 'invoice_local_only'
-        else:
-            try:
-                web_approval, policy_status = automatic_document_approval(settings, data,
-                    user_id=user.id, invoice_id=i.id, file_type=ext,
-                    provider_state=getattr(app.state, 'ocr_llm_configuration', {}))
-            except (OSError, ValueError, TypeError):
-                # Policy/storage failure never interrupts local extraction.
-                policy_status = 'policy_unavailable'
+        policy_status = 'xml_local_only' if ext == 'xml' else 'invoice_local_only'
         _phase2_write_optional(db,'invoice_files',f.id,{'storage_url':f'/api/v1/invoices/{i.id}/file'})
         _phase2_write_optional(db,'invoices',i.id,{'source_type':'xml' if ext=='xml' else 'ocr'})
         raw,method='', 'not-processed';err=None;ocr_metadata=None
@@ -1165,8 +1187,7 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
             result=await run_in_threadpool(extract_document,data,ext,pipeline=settings.effective_ocr_pipeline,
                                            fallback=settings.ocr_hybrid_fallback,max_pages=settings.ocr_hybrid_max_pages,
                                            legacy_reader=text_from_file,development_preview=settings.ocr_local_preview_enabled,
-                                           web_approval=web_approval,require_web_consent=True,
-                                           allow_llm=settings.ocr_invoice_gemini_enabled)
+                                           require_web_consent=True,allow_llm=False)
             raw,method=result.raw_text,result.method
             extracted=result.fields;extracted_items=result.items;ocr_metadata=result.metadata
             extraction_stage = 'storage_mapping'
@@ -1216,7 +1237,7 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
             'user_not_authorized': 'Gemini không được gọi: tài khoản nằm ngoài phạm vi chính sách quản trị.',
             'provider_not_configured': 'Gemini không được gọi: cấu hình hoặc điều kiện Free Tier chưa đầy đủ.',
             'xml_local_only': 'XML dùng parser tại máy; không gửi nội dung tới Gemini.',
-            'invoice_local_only': 'Gemini cho hóa đơn đã tắt; tài liệu được xử lý tại máy, không tự chuyển sang dịch vụ ngoài.',
+            'invoice_local_only': 'Upload chạy OCR tại máy. Gemini Vision chỉ hỗ trợ khi có yêu cầu riêng và quyền gửi ảnh.',
             'document_not_approved': 'Gemini không được gọi: tài liệu chưa thuộc phạm vi được quản trị viên phê duyệt; giữ OCR/Hybrid tại máy.',
             'scope_sources_missing': 'Gemini đã được cấu hình nhưng chưa có nguồn dữ liệu thuộc quyền chia sẻ được quản trị viên chỉ định; tài liệu được giữ tại máy.',
             'policy_unavailable': 'Gemini không được gọi: chưa đọc được chính sách hợp lệ; giữ OCR/Hybrid tại máy.',
@@ -1226,11 +1247,11 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
         ocr_metadata = {**(ocr_metadata or {'requested_pipeline': settings.effective_ocr_pipeline,
                                           'used_pipeline': 'none' if err else 'current', 'fallback': False}),
                        'admin_policy': {'status': policy_status,
-                        'approval_reference': web_approval.approval_reference if web_approval else None}}
+                        'approval_reference': None}}
         ocr_metadata['findings'] = [*ocr_metadata.get('findings', []),
             {'code': 'GEMINI_ADMIN_POLICY_STATUS', 'status': policy_status,
              'reason': policy_reasons.get(policy_status, policy_reasons['policy_unavailable']),
-             'approval_reference': web_approval.approval_reference if web_approval else None}]
+             'approval_reference': None}]
         if not err:
             try:
                 with db.begin_nested():finance.classify(db,i,extracted_items,user.id)
@@ -1299,9 +1320,15 @@ async def upload_invoice_batch(files:list[UploadFile]=File(...),db:Session=Depen
 @app.put('/api/v1/invoices/{invoice_id}')
 def edit_invoice(invoice_id:int,body:UpdateInvoice,db:Session=Depends(db_session),user=Depends(require_roles('employee'))):
     i=invoice_allowed(db,user,invoice_id)
+    i=db.scalar(select(Invoice).where(Invoice.id==invoice_id).with_for_update()
+                .execution_options(populate_existing=True))
+    if i is None:fail('invoice_unavailable',404)
     if travel.invoice_locked(db,invoice_id):fail('Hóa đơn đã thuộc hồ sơ quyết toán đang kiểm tra hoặc đã duyệt; không sửa dữ liệu gốc',409)
     if i.approval_status not in ('draft','rejected'):fail('Chỉ chỉnh sửa hóa đơn nháp hoặc đã bị từ chối')
     changes=body.model_dump(exclude_unset=True)
+    changes.pop('vision_selection',None)
+    if body.vision_selection is not None:
+        validate_vision_selection(db,i,body.vision_selection,body.items)
     confirmation=changes.pop('confirm_extraction',False)
     supplemental,_=invoice_supplemental(db,i.id)
     for key,val in changes.items():
@@ -1345,7 +1372,7 @@ def edit_invoice(invoice_id:int,body:UpdateInvoice,db:Session=Depends(db_session
     if i.approval_status=='rejected':i.approval_status='draft'
     validators(db,i);audit(db,user.id,'invoice.corrected','invoice',i.id)
     if confirmation:audit(db,user.id,'invoice.extraction_reviewed','invoice',i.id)
-    db.commit();return inv_ser(i,db,True)
+    db.commit();return inv_ser(i,db,True,viewer=user)
 @app.post('/api/v1/invoices/{invoice_id}/submit')
 def submit_invoice(invoice_id:int,db:Session=Depends(db_session),user=Depends(require_roles('employee'))):
     i=invoice_allowed(db,user,invoice_id)
