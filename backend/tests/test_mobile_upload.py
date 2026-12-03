@@ -196,3 +196,177 @@ def test_mobile_supported_files_use_existing_upload_ocr_and_permissions(api_env,
     other = {'Authorization': 'Bearer ' + make_token(users['employee2@phase2.test'], 'employee')}
     assert client.get('/api/v1/invoices/'+str(result['id']), headers=other).status_code == 404
     assert client.get('/api/v1/invoices/'+str(result['id']), headers=headers).status_code == 200
+
+
+@pytest.mark.parametrize('system_enabled,provider_status,http_status', [
+    (False, None, None), (True, 'completed', None), (True, 'failed', 503), (True, 'failed', 429),
+])
+def test_upload_automatically_reviews_with_system_policy(api_env, monkeypatch, system_enabled, provider_status, http_status):
+    from uuid import uuid4
+    from app.ocr_runtime import OCRResult
+
+    client, users, _ = api_env
+    monkeypatch.setattr(main.settings, 'gemini_vision_system_policy_enabled', False)
+    monkeypatch.setattr(main.settings, 'gemini_vision_authorized_uploads_only', system_enabled)
+    monkeypatch.setattr(main.settings, 'gemini_vision_sharing_mode', 'admin_approval')
+    progress = uuid4()
+    headers = {'Authorization': 'Bearer ' + make_token(users['employee1@phase2.test'], 'employee')}
+    source_bytes = BytesIO()
+    Image.new('RGB', (48, 48), 'white').save(source_bytes, format='PNG')
+    events = []
+
+    def local_ocr(*args, **kwargs):
+        assert kwargs['allow_llm'] is False
+        assert main._upload_progress_file(users['employee1@phase2.test'], progress).read_text() == 'ocr'
+        events.append('ocr')
+        return OCRResult({'document_type': 'bill', 'total_amount': Decimal('100')}, [], 'Sample', 'test',
+                         {'source_format': 'png', 'used_pipeline': 'current'})
+
+    def vision(db, request, **kwargs):
+        assert request.mode == 'review' and not request.image_transfer_confirmed and request.sharing_terms_version is None
+        assert kwargs['automatic']
+        assert kwargs['load_invoice']().total_amount == Decimal('100')
+        kwargs['on_dispatch']()
+        assert main._upload_progress_file(users['employee1@phase2.test'], progress).read_text() == 'ai'
+        events.append('ai')
+        return {'status': provider_status, 'reason': {503: 'provider_error', 429: 'rate_limit'}.get(http_status),
+                'http_status': http_status}
+
+    monkeypatch.setattr(main, 'extract_document', local_ocr)
+    monkeypatch.setattr(main, 'request_invoice_vision', vision)
+    form = {'progress_id': str(progress)}
+    response = client.post('/api/v1/invoices/upload', headers=headers, data=form,
+                           files={'file': ('synthetic.png', source_bytes.getvalue(), 'image/png')})
+    assert response.status_code == 201
+    assert events == (['ocr', 'ai'] if system_enabled else ['ocr'])
+    payload = response.json()
+    assert Decimal(str(payload['total_amount'])) == Decimal('100')
+    assert payload['upload_vision']['status'] == (provider_status or 'unavailable')
+    assert payload['upload_vision'].get('http_status') == http_status
+    assert client.get(f'/api/v1/invoices/upload-progress/{progress}', headers=headers).json() == {'stage': None}
+
+
+@pytest.mark.parametrize('ext,need_ai', [
+    ('pdf', True), ('pdf', False), ('xml', True), ('xml', False),
+])
+def test_document_upload_keeps_local_values_with_system_policy(api_env, monkeypatch, ext, need_ai):
+    from unittest.mock import Mock
+    from app.ocr_runtime import OCRResult
+
+    client, users, _ = api_env
+    monkeypatch.setattr(main.settings, 'gemini_vision_system_policy_enabled', False)
+    monkeypatch.setattr(main.settings, 'gemini_vision_authorized_uploads_only', need_ai)
+    monkeypatch.setattr(main.settings, 'gemini_vision_sharing_mode', 'user_attestation' if need_ai else 'admin_approval')
+    monkeypatch.setattr(main.settings, 'gemini_auto_policy_enabled', False)
+    monkeypatch.setattr(main.settings, 'gemini_auto_policy_mode', 'manifest')
+    if ext == 'pdf':
+        with fitz.open() as document:
+            document.new_page()
+            document.new_page()
+            content = document.tobytes()
+    else:
+        content = b'<HDon><DLHDon><TTChung><SHDon>001</SHDon></TTChung><NDHDon><NBan/></NDHDon></DLHDon></HDon>'
+    monkeypatch.setattr(main, 'extract_document', lambda *args, **kwargs: OCRResult(
+        {'document_type': 'bill', 'total_amount': Decimal('100')}, [], 'Sample', 'test',
+        {'source_format': ext, 'used_pipeline': 'current'}))
+    review = Mock(return_value={'status': 'completed'})
+    monkeypatch.setattr(main, 'request_invoice_vision', review)
+    headers = {'Authorization': 'Bearer ' + make_token(users['employee1@phase2.test'], 'employee')}
+    response = client.post('/api/v1/invoices/upload', headers=headers,
+                           files={'file': (f'synthetic.{ext}', content, f'application/{ext}')})
+    assert response.status_code == 201
+    assert response.json()['total_amount'] == 100
+    if need_ai:
+        review.assert_called_once()
+        assert review.call_args.args[1].sharing_scope is None
+        assert not review.call_args.args[1].image_transfer_confirmed
+    else:
+        assert response.json()['upload_vision']['reason'] == 'system_sharing_disabled'
+        review.assert_not_called()
+
+
+def test_lookup_confirmation_is_scoped_and_does_not_verify_invoice(api_env, monkeypatch):
+    from app.ocr_runtime import OCRResult
+
+    client, users, _ = api_env
+    monkeypatch.setattr(main.settings, 'gemini_vision_system_policy_enabled', False)
+    monkeypatch.setattr(main, 'extract_document', lambda *args, **kwargs: OCRResult(
+        {'document_type': 'bill', 'total_amount': Decimal('100')}, [],
+        'Tra cứu tại https://asiainvoice.vn/tra-cuu\nMã tra cứu: SYNTH-01', 'test',
+        {'source_format': 'png', 'used_pipeline': 'current'}))
+    owner = {'Authorization': 'Bearer ' + make_token(users['employee1@phase2.test'], 'employee')}
+    other = {'Authorization': 'Bearer ' + make_token(users['employee2@phase2.test'], 'employee')}
+    source = BytesIO()
+    Image.new('RGB', (48, 48), 'white').save(source, format='PNG')
+    created = client.post('/api/v1/invoices/upload', headers=owner,
+                          files={'file': ('synthetic.png', source.getvalue(), 'image/png')}).json()
+    path = f"/api/v1/invoices/{created['id']}"
+    request = {'provider_id': 'asia', 'lookup_code': 'SYNTH-01'}
+    assert client.post(path + '/lookup-confirmations', json=request, headers=other).status_code == 404
+    assert client.post(path + '/lookup-confirmations',
+        json={**request, 'verification_url': 'https://evil.com'}, headers=owner).status_code == 422
+    confirmed = client.post(path + '/lookup-confirmations', json=request, headers=owner)
+    assert confirmed.status_code == 200
+    assert confirmed.json()['fields']['lookup_code'] == 'SYNTH-01'
+    assert confirmed.json()['url'] == 'https://asiainvoice.vn/tra-cuu'
+    detail = client.get(path, headers=owner).json()
+    assert detail['invoice_lookup']['confirmations'][0]['source'] == 'employee_confirmed'
+    assert detail['lookup_status'] == created['lookup_status']
+
+
+def test_cancel_owned_unsubmitted_draft_removes_source_and_ocr(api_env, monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from app.ocr_runtime import OCRResult
+    from app.models import AuditLog, ExtractionRun, InvoiceItem
+    from app.invoice_vision import _save_attempt
+    from sqlalchemy import select
+
+    client, users, _ = api_env
+    monkeypatch.setattr(main.settings, 'gemini_vision_system_policy_enabled', False)
+    monkeypatch.setattr(main, 'extract_document', lambda *args, **kwargs: OCRResult(
+        {'document_type': 'bill', 'total_amount': Decimal('100')},
+        [{'line_no': 1, 'description': 'Sample', 'amount': Decimal('100')}],
+        'Sample', 'test', {'source_format': 'png', 'used_pipeline': 'current'}))
+    source = BytesIO()
+    Image.new('RGB', (48, 48), 'white').save(source, format='PNG')
+    owner = {'Authorization': 'Bearer ' + make_token(users['employee1@phase2.test'], 'employee')}
+    other = {'Authorization': 'Bearer ' + make_token(users['employee2@phase2.test'], 'employee')}
+    response = client.post('/api/v1/invoices/upload', headers=owner,
+                           files={'file': ('synthetic.png', source.getvalue(), 'image/png')})
+    assert response.status_code == 201
+    invoice_id = response.json()['id']
+    path = f'/api/v1/invoices/{invoice_id}'
+    session = main.app.state.phase2_test_session
+    with session() as db:
+        record = db.get(Invoice, invoice_id)
+        source_path = tmp_path / record.source_file.storage_key
+        record.approval_status = 'pending'
+        db.commit()
+    assert client.delete(path, headers=other).status_code == 404
+    assert client.delete(path, headers=owner).status_code == 409 and source_path.is_file()
+    with session() as db:
+        db.get(Invoice, invoice_id).approval_status = 'draft'
+        run = db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id == invoice_id))
+        attempt = {'status': 'in_progress', 'origin': 'upload', 'model': 'gemini-3.1-flash-lite',
+                   'reserved_at': datetime.now(timezone.utc).isoformat()}
+        _save_attempt(run, 'fixture-attempt', attempt)
+        db.commit()
+    assert client.get(path, headers=owner).json()['can_cancel']
+    assert client.delete(path, headers=owner).status_code == 409
+    assert source_path.is_file()
+    with session() as db:
+        run = db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id == invoice_id))
+        _save_attempt(run, 'fixture-attempt', {**attempt, 'status': 'failed'})
+        db.commit()
+    source_path.rename(tmp_path / f'.deleted-invoice-{invoice_id}')
+    assert client.delete(path, headers=owner).status_code == 204
+    assert client.get(path, headers=owner).status_code == 404 and not source_path.exists()
+    with session() as db:
+        assert db.get(Invoice, invoice_id) is None
+        assert db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id == invoice_id)) is None
+        assert db.scalar(select(InvoiceItem).where(InvoiceItem.invoice_id == invoice_id)) is None
+        assert db.scalar(select(AuditLog).where(AuditLog.entity_id == invoice_id,
+                                                AuditLog.action == 'invoice.deleted')) is not None
+        assert db.scalar(select(AuditLog).where(AuditLog.entity_type == 'vision_quota',
+            AuditLog.action == 'vision.reserve.gemini-3.1-flash-lite')) is not None
+        assert db.scalar(select(Invoice.id).where(Invoice.invoice_number == 'OTHER-001'))

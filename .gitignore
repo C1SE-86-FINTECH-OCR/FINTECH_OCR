@@ -253,6 +253,12 @@ test_uploads/
 # Secrets
 *.pem
 *.key
+/backend/tests/fixtures/lan_duy_linh_ocr.json
+/backend/tests/fixtures/ngoc_nghia_99959_header.json
+organization_vision_scope.json
+vision_manifest.json
+*.pgdump
+*.dump
 
 # SQLite runtime sidecars (keep local databases and recovery data out of Git)
 *.db-wal

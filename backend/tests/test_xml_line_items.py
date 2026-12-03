@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.extraction import extract_line_items, validate
+from app.xml_review import inspect_invoice_xml
 
 
 def xml(items: str, namespace: str = "") -> bytes:
@@ -36,6 +37,21 @@ def test_extracts_namespaced_xml():
     rows = extract_line_items(xml(item("Namespace item", "123.45"), "urn:invoice"), "xml")
     assert rows[0]["description"] == "Namespace item"
     assert rows[0]["amount"] == Decimal("123.45")
+
+
+def test_xml_structural_checks_preserve_multiple_rows_and_report_missing_fields():
+    data = (b'<HDon><DLHDon><TTChung><SHDon>001</SHDon></TTChung><NDHDon><NBan/>'
+            b'<DSHHDVu><HHDVu><THHDVu>A</THHDVu><ThTien>50</ThTien></HHDVu>'
+            b'<HHDVu><THHDVu>B</THHDVu><ThTien>50</ThTien></HHDVu></DSHHDVu>'
+            b'</NDHDon></DLHDon><Signature/></HDon>')
+    rows = extract_line_items(data, 'xml')
+    fields = {'invoice_number': '001', 'invoice_date': date(2026, 1, 1), 'seller_name': 'Synthetic',
+              'seller_tax_code': '0123456789', 'total_amount': Decimal('100')}
+    assert inspect_invoice_xml(data, fields, rows) == {
+        'status': 'local_checks_passed', 'issues': [], 'signature': 'present_unverified'}
+    assert len(rows) == 2 and rows[0]['amount'] == Decimal('50')
+    assert inspect_invoice_xml(data, {**fields, 'invoice_date': None}, rows)['issues'] == ['xml_missing_header']
+    assert inspect_invoice_xml(b'<HDon>', {}, [])['status'] == 'invalid_xml'
 
 
 def test_decimal_amount_with_currency_marker():

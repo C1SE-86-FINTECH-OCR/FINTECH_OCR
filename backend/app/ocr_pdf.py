@@ -4,7 +4,9 @@ import io
 import re
 
 from . import extraction as parser
-from .invoice_financials import PAGE_FINANCIAL_SUMMARY as _PAGE_SUMMARY
+from .invoice_financials import (
+    PAGE_FINANCIAL_SUMMARY as _PAGE_SUMMARY, decimal, observe, reference_line_indices,
+)
 
 
 # The former document limits are batch limits. Raster memory is still bounded
@@ -57,6 +59,70 @@ def _item_text(text):
     return '\n'.join(line for line in text.splitlines()
                      if not (_PAGE_SUMMARY.search(parser._plain(line))
                              or _PAGE_NUMBER.fullmatch(parser._plain(line))))
+
+
+def _apply_summary_tax(fields, page, findings):
+    """Resolve printed summary fields, keeping text/layout disagreements empty."""
+    raw = page['raw_text']
+    text = observe(raw, parser._decimal_money, {'pages': [page]})
+    # The flattened text supplies the reference boundaries. If it contains a
+    # related invoice, do not assign unscoped visual rows to the current one.
+    visual = {}
+    if page.get('boxes') and not reference_line_indices(raw.splitlines()):
+        visual_page = {key: page[key] for key in ('page', 'boxes')}
+        visual = observe('', parser._decimal_money, {'pages': [visual_page]}, link_next_line=False)
+        page['summary_layout_observations'] = [
+            {**entry, 'source': 'pdf-layout'}
+            for entry in visual['observations'] if entry['scope'] in ('summary', 'document')
+            and (entry['value'] is not None or entry['rate'] is not None)
+        ]
+        page['summary_layout_tax_groups'] = visual['tax_groups']
+    observations = [entry for context in (text, visual) for entry in context.get('observations', [])
+                    if entry['scope'] == 'summary']
+    rates = {rate for rate in (
+        *(decimal(entry['rate']) for entry in observations if entry['role'] == 'vat_rate'),
+        *(decimal(group['rate']) for context in (text, visual) for group in context.get('tax_groups', [])),
+    ) if rate is not None and 0 <= rate <= 100}
+    if len(rates) > 1:
+        # A row explicitly tied to a rate is not the document VAT amount.
+        observations = []
+        for context in (text, visual):
+            entries = context.get('observations', [])
+            rated_lines = {entry['line'] for entry in entries if entry['role'] == 'vat_rate' and entry['rate'] is not None}
+            rated_lines.update(group['line'] for group in context.get('tax_groups', []))
+            observations.extend(entry for entry in entries if entry['scope'] == 'summary'
+                                and not (entry['role'] == 'vat' and
+                                         (entry['rate'] is not None or entry['line'] in rated_lines)))
+    for field, role, member in (('subtotal', 'subtotal', 'value'),
+                                ('vat_rate', 'vat_rate', 'rate'),
+                                ('vat_amount', 'vat', 'value'),
+                                ('total_amount', 'payable', 'value')):
+        if any(entry.get('field') == field and 'CONFLICT' in entry.get('code', '') for entry in findings):
+            continue
+        related = [entry for entry in observations if entry['role'] == role]
+        values = {value for entry in related if (value := decimal(entry[member])) is not None}
+        if field == 'vat_rate':
+            values = rates.copy()
+        if field == 'vat_amount' and len(rates) > 1 and not values:
+            if fields.get(field) is not None:
+                fields[field] = None
+                findings.append({'code': 'PDF_FINANCIAL_VALUE_AMBIGUOUS', 'field': field,
+                                 'page': page['page'], 'requires_review': True})
+            continue
+        if not values and not any(entry.get('explicit_label') for entry in related):
+            continue
+        existing = decimal(fields.get(field))
+        if values and existing is not None and not (field == 'vat_amount' and len(rates) > 1):
+            values.add(existing)
+        if len(values) == 1:
+            fields[field] = next(iter(values))
+        else:
+            fields[field] = None
+            findings.append({
+                'code': 'PDF_FINANCIAL_SOURCE_CONFLICT' if values else 'PDF_FINANCIAL_VALUE_AMBIGUOUS',
+                'field': field, 'page': page['page'], 'requires_review': True,
+                'observed_values': [str(value) for value in sorted(values)],
+            })
 
 
 def _document_fields(pages, total_pages, findings):
@@ -121,7 +187,7 @@ def _document_fields(pages, total_pages, findings):
                                    'reason': 'page_or_intermediate_summary'})
                 continue
             eligible.append((original, plain))
-    fields['total_amount'], _ = parser._amount_and_vat(eligible)
+    fields['total_amount'], fields['vat_rate'] = parser._amount_and_vat(eligible)
     fields['subtotal'], fields['vat_amount'] = parser._financial_amounts(eligible)
     document_totals = {amount for _, amount in final_totals}
     if len(document_totals) == 1:
@@ -138,6 +204,9 @@ def _document_fields(pages, total_pages, findings):
         findings.append({'code': 'PDF_DOCUMENT_TOTAL_CONFLICT', 'field': 'total_amount',
                          'requires_review': True,
                          'reason': 'Các trang có nhiều tổng thanh toán cuối khác nhau; giữ bằng chứng, không tự chọn một số hoặc cộng chúng lại.'})
+    summary = next((page for page in pages if page['page'] == summary_page), None)
+    if summary is not None:
+        _apply_summary_tax(fields, summary, findings)
     if exclusions:
         findings.append({'code': 'PDF_INTERMEDIATE_TOTALS_EXCLUDED', 'requires_review': True,
                          'reason': 'Giữ tổng tạm/số chuyển trang trong bằng chứng; không cộng hoặc dùng chúng thay tổng cuối hóa đơn.'})
@@ -158,6 +227,7 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
     """
     import fitz
     from PIL import Image
+    from .invoice_lookup import lookup_url
 
     pages, items, batches, findings = [], [], [], []
     started = monotonic()
@@ -193,6 +263,13 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
             page_items, boxes = [], []
             try:
                 page = pdf[index]
+                try:
+                    record['lookup_links'] = [checked['value'] for link in page.get_links()
+                                              if isinstance(link.get('uri'), str)
+                                              and (checked := lookup_url(link['uri'][:300]))
+                                              and checked['open_url']][:12]
+                except (ValueError, RuntimeError):
+                    record['lookup_links'] = []
                 record['size'] = [float(page.rect.width), float(page.rect.height)]
                 embedded = page.get_text() or ''
                 record['text_complete'] = len(embedded.strip())>40 and not page.get_images()

@@ -1,0 +1,10 @@
+{
+  "document_type": "bill",
+  "seller_name": "CỬA HÀNG MẪU",
+  "invoice_number": "DEMO-601",
+  "items": [
+    {"line_no": 1, "description": "Bánh ngũ cốc", "unit": "Hộp", "quantity": 2, "unit_price": 15000, "amount": 30000},
+    {"line_no": 2, "description": "Trà thảo mộc", "unit": "Gói", "quantity": 1, "unit_price": 10000, "amount": 10000}
+  ],
+  "total_amount": 40000
+}

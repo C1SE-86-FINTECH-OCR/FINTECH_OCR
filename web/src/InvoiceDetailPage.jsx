@@ -4,37 +4,49 @@ import {SLADetail} from './ApprovalSLA.jsx';
 import InvoiceVerificationReport from './InvoiceVerificationReport.jsx';
 import {ExpenseCategoryEditor} from './FinancePage.jsx';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ChevronLeft, ExternalLink, FileText, LoaderCircle, Maximize2, Minimize2, MoveHorizontal, Plus, Save, Trash2, XCircle, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, approvalName, datefmt, documentTypeName } from './api';
 import { invoiceItemDrafts, invoiceItemPayload, moneyOrDash, nullableNumber } from './viewUtils';
-import { formatLookupTimestamp, initialLookupOutcome, isSafeHttpUrl } from './lookupUtils';
+import { formatLookupTimestamp, initialLookupOutcome } from './lookupUtils';
 import { invoiceProcessingState, invoiceStatusNotes, llmRuntimeNotice, ocrFindingLabel, ocrRuntimeNotice } from './ocrRuntimeInfo';
 import PdfDocumentViewer from './PdfDocumentViewer';
 import './InvoiceDetailPage.css';
+import InvoiceVisionPanel from './InvoiceVisionPanel.jsx';
+import InvoiceLookupPanel from './InvoiceLookupPanel.jsx';
+import { canSaveVisionSelection, isVisionImage, stageVisionCell, visionTargets } from './invoiceVision.js';
 
 const editableFields = [
   ['invoice_number', 'Số hóa đơn'], ['invoice_symbol', 'Ký hiệu hóa đơn'], ['invoice_date', 'Ngày lập'],
   ['seller_name', 'Nhà cung cấp'], ['seller_tax_code', 'Mã số thuế nhà cung cấp'], ['buyer_name', 'Người mua'],
   ['buyer_tax_code', 'Mã số thuế người mua'], ['subtotal', 'Tiền trước thuế'], ['vat_rate', 'Thuế suất VAT (%)'],
   ['vat_amount', 'Tiền thuế VAT'], ['total_amount', 'Tổng tiền'],
-  ['seller_address','Địa chỉ người bán'], ['discount_amount','Chiết khấu'],
+  ['seller_address','Địa chỉ người bán'], ['buyer_address','Địa chỉ người mua'], ['discount_amount','Chiết khấu'],
 ];
 
 const fieldGroups = [
   { id: 'invoice', title: 'Thông tin hóa đơn', keys: ['invoice_number', 'invoice_symbol', 'invoice_date'] },
-  { id: 'parties', title: 'Người bán / người mua', keys: ['seller_name', 'seller_tax_code', 'seller_address','buyer_name', 'buyer_tax_code'] },
+  { id: 'parties', title: 'Người bán / người mua', keys: ['seller_name', 'seller_tax_code', 'seller_address','buyer_name', 'buyer_tax_code', 'buyer_address'] },
   { id: 'payment', title: 'Thuế và thanh toán', keys: ['subtotal', 'discount_amount','vat_rate', 'vat_amount', 'total_amount'] },
 ];
 const numericFields = new Set(['subtotal', 'vat_rate', 'vat_amount', 'total_amount','discount_amount']);
+const retailReadOnlyFields = {
+  invoice: [['invoice_time', 'Giờ trên chứng từ']],
+  payment: [['goods_total', 'Tổng tiền hàng'], ['paid_amount', 'Tiền đã trả']],
+};
 
 function invoiceDraft(data) {
   return {
     ...Object.fromEntries(editableFields.map(([key]) => [key, data.exact_values?.[key] ?? data[key] ?? ''])),
-    items: invoiceItemDrafts(data.items?.map(item=>({...item,...item.exact_values}))),
+    items: invoiceItemDrafts(data.items?.map(item=>({...item,...item.exact_values})))
+      .map((item, index) => ({ ...item, id: data.items[index].id, line_no: data.items[index].line_no })),
   };
 }
 
 export default function InvoiceDetailPage({ user, id, data, busy, error, reload, onChanged }) {
+  const navigate = useNavigate();
+  const [canceling, setCanceling] = useState(false);
+  const cancelLock = useRef(false);
   const [form, setForm] = useState(null);
   const [categoryRevision,setCategoryRevision]=useState(0);
   const [message, setMessage] = useState('');
@@ -44,6 +56,7 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
   const [original, setOriginal] = useState({ loading: false, url: '', kind: '', text: '', error: '' });
   const [savedDraft, setSavedDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [visionSelection, setVisionSelection] = useState(null);
   const [previewZoom, setPreviewZoom] = useState(null);
   const [pdfStatus, setPdfStatus] = useState('loading');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -63,6 +76,7 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
   const { data: corrections, reload: reloadCorrections, error: correctionError } = useCorrections(id);
   const { data: lookupHistory, reload: reloadLookupHistory, error: lookupHistoryError, busy: lookupHistoryBusy } = useLookupHistory(id);
   const canEdit = dataMatches && user.role === 'employee' && ['draft', 'rejected'].includes(data?.approval_status);
+  const targets = visionTargets(data, user, canEdit);
   const isReviewer = user.role === 'accountant' || user.role === 'admin';
 
   useEffect(() => { setLookup(initialLookupOutcome); setLookupNote(''); }, [id]);
@@ -76,6 +90,7 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
     setSavedDraft('');
     setMessage('');
     setSaving(false);
+    setVisionSelection(null);
     return () => { if (viewScope.current === scope) viewScope.current = null; };
   }, [id]);
 
@@ -144,6 +159,7 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
         formOwner.current = id;
         setForm(draft);
         setSavedDraft(snapshot);
+        setVisionSelection(null);
       }
       if (path.endsWith('/lookup')) { setLookup(initialLookupOutcome); setLookupNote(''); }
       setMessage(method === 'PUT' ? 'Đã lưu thay đổi.' : 'Thao tác thành công.');
@@ -151,7 +167,14 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
       reloadCorrections();
       reloadLookupHistory();
       onChanged?.();
-    } catch (sendError) { if (viewScope.current === scope) setMessage(sendError.message); }
+    } catch (sendError) {
+      if (viewScope.current === scope) {
+        if (method === 'PUT' && body?.vision_selection && sendError.status === 409) {
+          setMessage('Đề xuất không còn áp dụng được. Hãy tải lại và đối chiếu hóa đơn trước khi lưu.');
+          reload();
+        } else setMessage(sendError.message);
+      }
+    }
     finally { if (method === 'PUT' && viewScope.current === scope) { saveLock.current = false; setSaving(false); } }
   }
 
@@ -172,6 +195,14 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
           : value == null || (typeof value === 'string' && value.trim() === '') ? null : value,
       ]));
       if (itemsChanged) body.items = items;
+      if (visionSelection) {
+        if (!canEdit || !canSaveVisionSelection(visionSelection, data.vision_assistance, form, data)) {
+          setMessage('Đề xuất AI đã cũ. Hãy hủy thay đổi và đối chiếu lại hóa đơn.');
+          return;
+        }
+        const { mode, ...selection } = visionSelection;
+        body.vision_selection = selection;
+      }
       if (confirm) body.confirm_extraction = true;
       if (!Object.keys(body).length) return;
       send(`/invoices/${id}`, body, 'PUT');
@@ -180,8 +211,43 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
     }
   }
 
+  async function cancelInvoice() {
+    if (!data?.can_cancel || !canEdit || busy || saving || cancelLock.current) return;
+    if (!window.confirm('Xóa vĩnh viễn hóa đơn nháp, dữ liệu trích xuất và tệp gốc? Thao tác này không thể hoàn tác.')) return;
+    cancelLock.current = true;
+    setCanceling(true);
+    try {
+      const result = await api(`/invoices/${id}`, { method: 'DELETE' });
+      navigate('/invoices', { replace: true, state: { cancellationMessage: result?.message || 'Đã hủy hóa đơn.' } });
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      cancelLock.current = false;
+      setCanceling(false);
+    }
+  }
+
   function updateItem(index, field, value) {
+    if (visionSelection?.fields.some(selected => selected === form.items[index].id
+      || selected === `items[${form.items[index].line_no}].${field}`)) return;
     setForm(current => ({ ...current, items: current.items.map((item, row) => row === index ? { ...item, [field]: value } : item) }));
+  }
+
+  function stageProposal(response, field) {
+    if (!canEdit || busy || saving || (visionSelection && visionSelection.request_key !== response.request_key)) return;
+    const draft = stageVisionCell(form, data, targets, response, field);
+    if (!draft) return;
+    setForm(draft);
+    setVisionSelection({ request_key: response.request_key, revision: response.revision,
+      ...(response.mode === 'review' ? { mode: 'review' } : {}),
+      fields: [...(visionSelection?.fields ?? []), field] });
+  }
+
+  function discardDraft() {
+    const draft = invoiceDraft(data);
+    setForm(draft);
+    setSavedDraft(JSON.stringify(draft));
+    setVisionSelection(null);
   }
 
   async function toggleFullscreen() {
@@ -205,6 +271,7 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
   const savedForm = JSON.parse(savedDraft || "{}");
   const taxIdentityDirty = form && ['seller_name','seller_tax_code','seller_address'].some(key=>String(form[key]??'')!==String(savedForm[key]??''));
   const hasUnsavedChanges = form != null && JSON.stringify(form) !== savedDraft;
+  const staleVisionSelection = visionSelection && !canSaveVisionSelection(visionSelection, data.vision_assistance, form, data);
   const canZoom = !!original.url && (original.kind === 'image' || (original.kind === 'pdf' && pdfStatus === 'ready'));
   const showZoomControls = ['image', 'pdf'].includes(original.kind) && !(original.kind === 'pdf' && pdfStatus === 'fallback');
 
@@ -259,16 +326,25 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
             </div>
           </details>}
         </section>
-        {isSafeHttpUrl(data.qr_url) && <p className="helper"><a href={data.qr_url} target="_blank" rel="noopener noreferrer">Mở liên kết QR<ExternalLink size={13}/></a></p>}
         {form && fieldGroups.map(group => <section key={group.id} className="invoice-field-group" data-group={group.id} aria-labelledby={`invoice-group-${group.id}`}>
           <h4 id={`invoice-group-${group.id}`}>{group.title}</h4>
           <div className="field-grid">{group.keys.map(key => {
-            const label = editableFields.find(([field]) => field === key)[1];
+            const label = key === 'total_amount' && data.ocr?.retail
+              ? 'Tiền phải thanh toán' : editableFields.find(([field]) => field === key)[1];
             const missing = String(form[key] ?? '').trim() === '';
             const isName = key === 'seller_name' || key === 'buyer_name';
             return <label key={key} data-field={key} className={['needs_review','uncertain','unreadable'].includes(reviewFieldState(data,key,form[key],savedForm[key]).state) ? 'field-needs-review' : ''}>
               <span className="field-label">{label}<em className={`field-review-flag review-${reviewFieldState(data,key,form[key],savedForm[key]).state}`}>{reviewFieldState(data,key,form[key],savedForm[key]).label}</em></span>
-              <input type={key === 'invoice_date' ? 'date' : numericFields.has(key) ? 'number' : 'text'} step={numericFields.has(key) ? '0.01' : undefined} title={isName ? form[key] : undefined} disabled={!canEdit || saving} value={form[key]} onChange={event => setForm({ ...form, [key]: event.target.value })}/>
+              <input type={key === 'invoice_date' ? 'date' : numericFields.has(key) ? 'number' : 'text'} step={numericFields.has(key) ? '0.01' : undefined} title={isName ? form[key] : undefined} disabled={!canEdit || saving || visionSelection?.fields.includes(key)} value={form[key]} onChange={event => setForm({ ...form, [key]: event.target.value })}/>
+            </label>;
+          })}
+          {(retailReadOnlyFields[group.id] || []).filter(([key]) => data.ocr?.retail?.fields?.[key]).map(([key, label]) => {
+            const observation = data.ocr.retail.fields[key];
+            const value = observation.value ?? '—';
+            return <label key={key} data-field={key}>
+              <span className="field-label">{label}</span>
+              <input readOnly value={value} />
+              {['conflict', 'unreadable'].includes(observation.state) && <small>Cần đối chiếu chứng từ</small>}
             </label>;
           })}</div>
         </section>)}
@@ -289,25 +365,28 @@ export default function InvoiceDetailPage({ user, id, data, busy, error, reload,
           </div>)}
         </div></div> : <div className="empty line-items-empty">Chưa có dữ liệu dòng hàng.</div>}
       </section>
-      {canEdit && <div className={`invoice-save-bar${hasUnsavedChanges || saving ? ' is-active' : ' is-clean'}`}>
+      {isVisionImage(data) && <InvoiceVisionPanel key={`${id}:${data.vision_assistance?.revision}`} data={data} targets={targets}
+        busy={busy || saving} canEdit={canEdit} selectedFields={visionSelection?.fields ?? []}
+        canStage={(response, field) => (!visionSelection || visionSelection.request_key === response.request_key)
+          && Boolean(stageVisionCell(form, data, targets, response, field))}
+        onStage={stageProposal} />}
+      {(canEdit || visionSelection) && <div className={`invoice-save-bar${hasUnsavedChanges || saving ? ' is-active' : ' is-clean'}`}>
         <span className={`invoice-draft-state${hasUnsavedChanges ? ' is-dirty' : ''}`} role="status">{saving ? 'Đang lưu thay đổi…' : hasUnsavedChanges ? 'Có thay đổi chưa lưu' : 'Không có thay đổi chưa lưu'}</span>
-        <button type="button" className="btn btn-outline" disabled={saving || hasUnsavedChanges || !form} onClick={() => save(true)}>Xác nhận đã đối chiếu dữ liệu</button>
-        <button type="button" className="btn btn-primary" disabled={saving || !form} onClick={() => save()}>{saving ? <LoaderCircle size={16} className="spin"/> : <Save size={16}/>}Lưu thay đổi và kiểm tra lại</button>
+        <button type="button" className="btn btn-outline" disabled={!canEdit || saving || hasUnsavedChanges || !form} onClick={() => save(true)}>Xác nhận đã đối chiếu dữ liệu</button>
+        <button type="button" className="btn btn-primary" disabled={!canEdit || saving || !form || !!staleVisionSelection} onClick={() => save()}>{saving ? <LoaderCircle size={16} className="spin"/> : <Save size={16}/>}Lưu thay đổi và kiểm tra lại</button>
+        {staleVisionSelection && <span role="status">Không thể lưu đề xuất này. Hãy hủy thay đổi và đối chiếu lại dòng hàng.</span>}
+        {hasUnsavedChanges && <button type="button" className="btn btn-muted" disabled={saving} onClick={discardDraft}>Hủy thay đổi chưa lưu</button>}
       </div>}
     </div>
 
     <section className="panel action-panel">
       <div><h3>Quy trình phê duyệt</h3><p>Trạng thái kiểm tra, phê duyệt và tra cứu thuế được quản lý độc lập.</p></div>
-      <div className="action-buttons">{canEdit && <button className="btn btn-primary" onClick={() => send(`/invoices/${id}/submit`)}><span>Gửi phê duyệt</span></button>}
+      <div className="action-buttons">{canEdit && <button className="btn btn-primary" disabled={canceling} onClick={() => send(`/invoices/${id}/submit`)}><span>Gửi phê duyệt</span></button>}
+        {canEdit && data.can_cancel && <button type="button" className="btn btn-outline" disabled={busy || saving || canceling}
+          onClick={cancelInvoice}>{canceling ? 'Đang hủy…' : 'Hủy hóa đơn'}</button>}
         {isReviewer && data.approval_status === 'pending' && <><button className="btn btn-primary" onClick={() => send(`/invoices/${id}/approval`, { action: 'approved', reason: reject || null })}>Phê duyệt</button><input className="reason" placeholder="Ghi chú quyết định (bắt buộc khi từ chối)" value={reject} onChange={event => setReject(event.target.value)}/><button className="btn btn-outline" onClick={() => send(`/invoices/${id}/approval`, { action: 'rejected', reason: reject })}>Từ chối</button></>}</div>
-      <section className="lookup" aria-label="Tra cứu MST người bán">
-        <div className="action-buttons">
-          <button type="button" className="btn btn-muted" disabled={!(form?.seller_tax_code || data.seller_tax_code)} onClick={async()=>{
-            try {await navigator.clipboard.writeText(form?.seller_tax_code ?? data.seller_tax_code);setMessage('Đã sao chép MST');}
-            catch {setMessage('Không thể sao chép tự động; hãy sao chép MST trong biểu mẫu.');}
-          }}>Sao chép MST</button>
-          <a className="btn btn-muted" href="https://tracuunnt.gdt.gov.vn/" target="_blank" rel="noopener noreferrer">Cổng tra cứu người nộp thuế<ExternalLink size={15}/></a>
-        </div>
+      <InvoiceLookupPanel key={id} invoice={data} />
+      <section className="lookup" aria-label="Đối chiếu MST người bán">
         {data.ocr?.tax_verification && <TaxVerificationCard
           key={`${id}:${data.seller_tax_code}:${data.seller_name}:${taxIdentityDirty?'editing':'saved'}`}
           result={taxIdentityDirty ? {status:'invalid_or_missing_tax_code',tax_code:form.seller_tax_code,

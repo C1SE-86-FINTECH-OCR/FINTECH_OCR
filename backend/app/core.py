@@ -29,6 +29,18 @@ class Settings(BaseSettings):
     ocr_hybrid_fallback: bool = True
     # Invoice extraction only. The independent Gemini chatbot is unaffected.
     ocr_invoice_gemini_enabled: bool = False
+    gemini_vision_enabled: bool = False
+    gemini_vision_authorized_uploads_only: bool = False
+    gemini_vision_system_policy_enabled: bool = False
+    gemini_vision_allow_image_transfer: bool = False
+    gemini_vision_allow_pdf_transfer: bool = False
+    gemini_vision_allow_xml_review: bool = False
+    gemini_vision_model: str = 'gemini-3.1-flash-lite'
+    gemini_vision_fallback_model: str = ''
+    gemini_vision_fallback_requests_per_minute: int = Field(default=0, ge=0)
+    gemini_vision_fallback_requests_per_day: int = Field(default=0, ge=0)
+    gemini_vision_manifest: str | None = None
+    gemini_vision_sharing_mode: Literal['admin_approval', 'user_attestation'] = 'admin_approval'
     ocr_hybrid_max_pages: int = Field(default=12, ge=1, le=12)
     # Separate, opt-in development route; never grants G13 acceptance.
     ocr_local_preview_enabled: bool = False
@@ -66,10 +78,10 @@ class Settings(BaseSettings):
     gemini_max_attempts: int = Field(default=3, ge=1, le=3)
     gemini_retry_initial_seconds: float = Field(default=2, ge=1, le=10)
     gemini_retry_budget_seconds: float = Field(default=60, ge=30, le=60)
-    # Conservative local ceilings for the currently approved Free Tier.
-    # Actual project-wide quota (including TPM) remains enforced by Google.
-    gemini_requests_per_minute: int = Field(default=5, ge=1, le=5)
-    gemini_requests_per_day: int = Field(default=20, ge=1, le=20)
+    # Deployment budgets must be set at or below this project's Free Tier limits.
+    gemini_requests_per_minute: int = Field(default=5, ge=1)
+    gemini_requests_per_day: int = Field(default=20, ge=1)
+    gemini_vision_queue_wait_seconds: int = Field(default=3, ge=0, le=10)
 
     @model_validator(mode='after')
     def experimental_ocr_requires_testing(self):

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "FINTECH OCR – Điền tra cứu hóa đơn",
+  "version": "1.0.0",
+  "permissions": ["activeTab", "scripting"],
+  "action": {
+    "default_title": "Điền tra cứu hóa đơn",
+    "default_popup": "popup.html"
+  }
+}

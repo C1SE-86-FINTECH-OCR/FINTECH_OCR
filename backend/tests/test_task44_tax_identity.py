@@ -14,11 +14,22 @@ from tests.test_task42_regressions import no_network,xml
 from tests.test_mobile_upload import api_env
 
 
-@pytest.mark.parametrize('label',['MST','M S T','M5T','Mã số thuế','Ma s0 thue','Tax Code','Tax ID','Tax lD'])
+@pytest.mark.parametrize('label',['MST','M S T','M5T','Mã số thuế','Ma s0 thue','Tax Code','Tax ID','Tax lD',
+                                  'MST (Tax Code)', 'Tax ID (Mã số thuế)'])
 def test_label_variants_preserve_leading_zero(label):
     report=tax_identity(f'Supplier: SYNTHETIC ALPHA\n{label}: 0123456789',source_format='text')
     assert report['roles']['seller']['value']=='0123456789'
     assert report['roles']['buyer']['value'] is None
+
+
+def test_software_provider_notice_and_unassigned_mst_never_supply_buyer():
+    report = tax_identity('MST (Tax Code): 0123456789\n'
+                          'Generated using invoicing software Example\nTax Code: 0987654321')
+    assert report['requires_review']
+    assert all(role['value'] is None for role in report['roles'].values())
+    assert {(candidate['value'], candidate['role']) for candidate in report['candidates']} == {
+        ('0123456789', None), ('0987654321', 'software_provider'),
+    }
 
 
 @pytest.mark.parametrize('literal,expected',[

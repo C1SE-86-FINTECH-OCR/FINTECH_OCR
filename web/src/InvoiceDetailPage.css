@@ -209,4 +209,36 @@
 .invoice-original-values dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .invoice-save-bar { flex-wrap: wrap; }
 .invoice-save-bar .btn { min-height: 42px; }
+.invoice-vision-panel { grid-column: 1 / -1; min-width: 0; padding: clamp(14px, 3vw, 22px); }
+.invoice-vision-heading, .invoice-vision-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.invoice-vision-heading { justify-content: space-between; margin-bottom: 8px; }
+.invoice-vision-request { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.invoice-vision-request p { max-width: 34ch; }
+.invoice-vision-attestation { display: flex; align-items: flex-start; gap: 8px; max-width: 44ch; }
+.invoice-vision-attestation input { margin-top: 3px; flex: none; }
+.invoice-vision-heading h3, .invoice-vision-cell h4 { margin: 0; }
+.invoice-vision-panel p { margin: 8px 0; overflow-wrap: anywhere; }
+.invoice-vision-cell { border-top: 1px solid #e3e8ee; padding: 14px 0; }
+.invoice-vision-cell:last-child { padding-bottom: 0; }
+.invoice-vision-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.invoice-vision-comparison div { border-radius: 8px; padding: 10px; background: #f2f5f9; }
+.invoice-vision-comparison dt { font-weight: 600; }
+.invoice-vision-comparison dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .invoice-vision-comparison { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) { .invoice-save-bar .btn { width:100%; } }
+.invoice-lookup-panel summary{display:inline-flex;cursor:pointer}
+.invoice-lookup-panel label{display:block;margin-block:12px}
+.invoice-lookup-panel select,.invoice-lookup-panel input,.invoice-lookup-panel textarea{max-width:100%}
+.invoice-lookup-panel dl{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,2fr);gap:8px}
+.invoice-lookup-panel dd{margin:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere}
+.invoice-lookup-panel code{overflow-wrap:anywhere}
+.lookup-portals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:10px;margin-block:16px}
+.lookup-portal{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:6px;padding:12px;border:1px solid #e2e5e9;border-radius:10px;text-align:center;color:inherit;text-decoration:none}
+.lookup-portal:hover,.lookup-portal:focus-visible{border-color:currentColor;text-decoration:underline}
+.lookup-portal-mark{font-size:1.2rem;font-weight:800;letter-spacing:.02em}
+.lookup-portal-tax,.lookup-portal-viettel{color:#a81236}
+.lookup-portal-vnpt,.lookup-portal-misa{color:#1456a5}
+.lookup-portal-fpt{color:#a3410c}
+.lookup-portal-asia{color:#1b6858}
+.lookup-manual-website{display:flex;flex-wrap:wrap;gap:8px}
+.lookup-manual-website input{flex:1 1 240px;min-width:0}

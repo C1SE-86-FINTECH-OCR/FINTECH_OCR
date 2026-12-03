@@ -106,7 +106,191 @@ def compare_names(observed, registered, *, complete=False):
     return 'mismatch' if complete else 'insufficient_data'
 
 
-def document_identity(raw, fields, source_format=None, *, tax_evidence=None):
+def _address_tokens(value):
+    text = unicodedata.normalize('NFC', str(value or '').casefold())
+    text = text.translate(str.maketrans({'\u00ad': '', '‐': '-', '‑': '-', '–': '-', '—': '-'}))
+
+    def expand_city(match):
+        prefix = text[:match.start()].rstrip()
+        if not prefix or prefix.endswith((',', ';')) or (
+                re.search(r'\b(?:phường|xã|quận|huyện|thị trấn)\s+\S', prefix)
+                and not re.search(r'\b(?:đường|phố|lô|số|phường|xã|quận|huyện)\s*$', prefix)):
+            return 'thành phố'
+        return match[0]
+
+    text = re.sub(r'\b(?:t\s*\.\s*p\b|tp\b)\.?', expand_city, text)
+    # A dash between words is punctuation. Keep separators inside numbered
+    # addresses, including house numbers and ranges such as 12/3 and 12-14.
+    text = re.sub(r'(?<=\d)\s*([/-])\s*(?=\d)', r'\1', text)
+    text = re.sub(r'(?<!\d)-(?!\d)|(?<!\w)-|-(?!\w)', ' ', text)
+    tokens = re.findall(r'[^\W_]+(?:[/-][^\W_]+)*', text)
+    if tokens[-2:] == ['việt', 'nam']:
+        del tokens[-2:]
+    return tokens
+
+
+def compare_addresses(observed, registered, *, complete=False):
+    """Require complete matching components after conservative spelling normalization."""
+    left, right = _address_tokens(observed), _address_tokens(registered)
+    if not left or not right:
+        return 'unconfirmed'
+    if any(re.search(r'\?|\.{2,}|…|\b(?:không rõ|chưa rõ|n/a|unknown)\b', str(value), re.I)
+           for value in (observed, registered)):
+        return 'needs_review'
+
+    def has_address_detail(tokens):
+        text = ' '.join(tokens)
+        number = r'[a-z]*\d[^\s]*'
+        site_name = r'(?!đường\b|phố\b|phường\b|xã\b|quận\b|huyện\b|tỉnh\b|thành phố\b)[^\W\d_]'
+        premise = (re.search(r'\blô ' + number + ' ' + site_name, text)
+                   or re.match(r'^(?:số )?' + number + r' (?:đường |phố )?' + site_name, text))
+        return bool(premise
+                    and re.search(r'\b(?:phường|xã|thị trấn) (?!quận\b|huyện\b|tỉnh\b|thành phố\b)\w', text)
+                    and re.search(r'\b(?:thành phố|tỉnh) [^\W\d_]', text))
+
+    if not has_address_detail(left) or not has_address_detail(right):
+        return 'needs_review'
+    if left == right:
+        return 'match'
+    return 'mismatch' if complete else 'needs_review'
+
+
+_ADDRESS_LABEL = re.compile(r'^(?:dia\s+ch[i1]|(?:registered\s+)?address)'
+                            r'(?:\s*\((?:address|dia chi)\))?\s*(?:[:：]\s*(.*))?$')
+_ADDRESS_BOUNDARY = re.compile(
+    r'^(?:m\s*s\s*t|ma so thue|tax (?:code|id)|dien thoai|phone|tel|fax|email|website|'
+    r'(?:so )?tai khoan|ngan hang|bank|payment|hinh thuc|ho ten|ten don vi|company name|'
+    r'ngay|date|ky hieu|so hoa don|stt|ten hang|description|tong|subtotal|ghi chu|ky ten)\b'
+)
+_ADDRESS_CONTINUATION = re.compile(
+    r'^(?:lo|cum|khu|thon|ap|to|duong|pho|phuong|xa|huyen|quan|thi xa|thanh pho|tinh|'
+    r'p\.|q\.|tp\.|viet nam|vietnam|ward|district|province|city)(?:\s|,|$)'
+)
+_ADDRESS_PARTY = re.compile(r'^(?:(?P<seller>ben ban)\b|(?P<buyer>ben mua|khach hang|customer)\b)')
+_ITEM_DESCRIPTION_HEADING = re.compile(r'\b(?:ten hang(?: hoa)?|description|item name)\b')
+_ITEM_AMOUNT_HEADING = re.compile(r'\b(?:thanh tien|line total|amount)\b')
+
+
+def _address_candidates(raw, *, visual_page=None):
+    from .invoice_financials import current_document_text, party_section_role
+    from .tax_identity import PARTY, STOP, folded
+
+    candidates = {'seller': {}, 'buyer': {}}
+    pages = enumerate(current_document_text(raw, preserve_line_gaps=True).split('\f'), 1)
+    if visual_page is not None:
+        page, lines, starts, from_source = visual_page
+        pages = [(page, '\n'.join(lines))]
+    for page, text in pages:
+        lines = [line.strip() for line in text.splitlines()]
+        plain_lines = [' '.join(folded(line).split()) for line in lines]
+        role = None
+        role_start = None
+        for index, plain in enumerate(plain_lines):
+            # A visual row containing both table columns marks the end of
+            # the party block. Signature labels below it cannot veto the block.
+            if (visual_page is not None and _ITEM_DESCRIPTION_HEADING.search(plain)
+                    and _ITEM_AMOUNT_HEADING.search(plain)):
+                break
+            labels = list(PARTY.finditer(plain))
+            alias = _ADDRESS_PARTY.match(plain)
+            if alias:
+                labels.insert(0, alias)
+            section = party_section_role(plain)
+            if labels or section:
+                roles = {label.lastgroup for label in labels}
+                heading = labels and (labels[0].start() == 0 or (
+                    visual_page is not None and labels[0].lastgroup == 'buyer'
+                    and re.fullmatch(r'ho va ten\s+', plain[:labels[0].start()])))
+                if visual_page is not None and len(roles) > 1:
+                    return {'seller': {}, 'buyer': {}}
+                role = (section or
+                        (labels[0].lastgroup if len(roles) == 1 and heading else None))
+                role_start = starts[index] if visual_page is not None else None
+                continue
+            if STOP.search(plain) or re.match(r'^(?:cong tien|grand total|so tien bang chu)\b', plain):
+                role = None
+            match = _ADDRESS_LABEL.fullmatch(plain)
+            if not role or not match:
+                continue
+            if visual_page is not None and (not from_source[index] or starts[index] is None or role_start is None
+                                            or abs(starts[index] - role_start) > 12):
+                continue
+            value = re.split(r'[:：]', lines[index], maxsplit=1)[-1].strip() if match[1] else ''
+            if re.search(r'[:：]', value):
+                continue
+            parts = [value] if value else []
+            end = index
+            for offset in range(index + 1, min(len(lines), index + 5)):
+                continuation = plain_lines[offset]
+                if (not continuation or PARTY.search(continuation) or party_section_role(continuation)
+                        or _ADDRESS_BOUNDARY.search(continuation) or re.search(r'[:：]', continuation)):
+                    break
+                if visual_page is not None and (not from_source[offset] or starts[offset] is None
+                                                or abs(starts[offset] - starts[index]) > 12):
+                    break
+                if not (_ADDRESS_CONTINUATION.match(continuation)
+                        or (parts and parts[-1].endswith((',', '-')) and re.search(r'[a-z]', continuation))
+                        or (not parts and re.match(r'^(?:so\s+)?\d+\s+\S', continuation))):
+                    break
+                parts.append(lines[offset])
+                end = offset
+            literal = ' '.join(parts)
+            if literal and len(literal) <= 1000:
+                candidates[role][literal] = {'value': literal, 'page': page, 'lines': lines[index:end + 1]}
+    return candidates
+
+
+def document_addresses(raw, *, pdf_pages=()):
+    """Use page coordinates only when text alone cannot assign the address."""
+    from .extraction import _spatial_lines
+    from .invoice_financials import current_document_text
+    from .tax_identity import folded
+    from statistics import median
+
+    candidates = _address_candidates(raw)
+    if all(candidates.values()):
+        return {role + '_address': next(iter(values.values())) for role, values in candidates.items() if len(values) == 1}
+
+    def key(text):
+        return ''.join(folded(text).split())
+
+    spatial = {'seller': {}, 'buyer': {}}
+    for page in pdf_pages:
+        if page.get('source') != 'pdf-text' or page.get('status') != 'completed' or not page.get('boxes'):
+            continue
+        originals = {}
+        for line in current_document_text(page.get('raw_text', '')).splitlines():
+            originals.setdefault(key(line), set()).add(line)
+        words = [(*box['polygon'][0], *box['polygon'][2], box['text']) for box in page['boxes']]
+        lines, starts, from_source = [], [], []
+        for row in _spatial_lines(words):
+            text = ' '.join(word[4] for word in row)
+            matches = originals.get(key(text), set())
+            # Never combine two distant cells into one address line.
+            gap_limit = 3 * median(word[3] - word[1] for word in row)
+            separate = any(right[0] - left[2] > gap_limit for left, right in zip(row, row[1:]))
+            lines.append(next(iter(matches)) if len(matches) == 1 else text)
+            starts.append(None if separate else row[0][0])
+            from_source.append(len(matches) == 1)
+        for role, found in _address_candidates('', visual_page=(page['page'], lines, starts, from_source)).items():
+            for value, observation in found.items():
+                observation['source'] = 'pdf-layout'
+                observation['value'] = ' '.join(value.split())
+                spatial[role][key(value)] = observation
+
+    result = {}
+    for role, values in candidates.items():
+        if len(values) == 1:
+            result[role + '_address'] = next(iter(values.values()))
+        elif not values and len(spatial[role]) == 1:
+            other = 'buyer' if role == 'seller' else 'seller'
+            literal, observation = next(iter(spatial[role].items()))
+            if literal not in spatial[other] and all(literal != key(value) for value in candidates[other]):
+                result[role + '_address'] = observation
+    return result
+
+
+def document_identity(raw, fields, source_format=None, *, tax_evidence=None, pdf_pages=()):
     """Recover only contiguous source lines, never complete a name from registry data."""
     result=dict(fields)
     from .tax_identity import tax_identity
@@ -122,18 +306,10 @@ def document_identity(raw, fields, source_format=None, *, tax_evidence=None):
     result['tax_document_kind']=kind
     result['seller_name_complete'] = source_format == 'xml' and bool(fields.get('seller_name'))
     lines=[line.strip() for line in raw.replace('\f','\n\n').splitlines()]
-    from .tax_identity import PARTY, folded as tax_folded
-    active=None
-    addresses=set()
-    for index,line in enumerate(lines):
-        anchors=list(PARTY.finditer(tax_folded(line)))
-        if anchors:active=anchors[0].lastgroup if len(anchors)==1 else None
-        address=re.match(r'^(?:dia chi|address|registered address)\s*[:：]\s*(.+)$',tax_folded(line))
-        if active=='seller' and address:
-            literal=re.split(r'[:：]',line,maxsplit=1)[1].strip()
-            if literal:addresses.add(literal)
-    if len(addresses)==1:
-        result['seller_address']=next(iter(addresses))
+    addresses = document_addresses(raw, pdf_pages=pdf_pages if source_format == 'pdf' else ())
+    result['document_addresses'] = addresses
+    result.update({key: observation['value'] for key, observation in addresses.items()})
+    if 'seller_address' in addresses:
         result['seller_address_complete']=source_format=='xml'
     original=str(fields.get('seller_name') or '').strip()
     from .invoice_financials import party_value_kind
@@ -289,7 +465,7 @@ def _verification_context(fields, refresh=False, *, lookup=None):
             value=extra.get(key)
             if isinstance(value,str) and value.strip() and result.get(target):
                 agrees=(compare_names(result[target],value,complete=True)=='match' if key=='name'
-                        else normalize_name(result[target])==normalize_name(value))
+                        else _address_tokens(result[target]) == _address_tokens(value))
                 if not agrees:conflicts.append(target)
             elif isinstance(value,str) and value.strip():
                 result[target]=value
@@ -307,9 +483,9 @@ def _verification_context(fields, refresh=False, *, lookup=None):
         {'field': 'name', 'observed': fields.get('seller_name'),
          'registered': result.get('registered_name'), 'status': result.get('name_comparison', 'unconfirmed')},
         {'field': 'address', 'observed': fields.get('seller_address'),
-         'registered': result.get('registered_address'), 'status': ('unconfirmed' if not fields.get('seller_address') or not result.get('registered_address') else
-             'match' if normalize_name(fields['seller_address']) == normalize_name(result['registered_address']) else
-             'mismatch' if fields.get('seller_address_complete') else 'needs_review')},
+         'registered': result.get('registered_address'), 'status': compare_addresses(
+             fields.get('seller_address'), result.get('registered_address'),
+             complete=bool(fields.get('seller_address_complete')))},
     ]
     for key in ('operating_status','tax_department'):
         observed=fields.get(key)

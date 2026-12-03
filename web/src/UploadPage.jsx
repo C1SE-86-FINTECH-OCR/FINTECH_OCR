@@ -6,7 +6,7 @@ import {
   Minus, RefreshCw, RotateCcw, ScanText, ShieldCheck, Sparkles, XCircle,
 } from 'lucide-react';
 import { api, approvalName, authStore, datefmt, money, ROOT } from './api';
-import { invoiceStatusCounts, invoicesForApprovalStatus, isInvoiceUploadResult, UPLOAD_QUEUE_STAGES, uploadExtractionFailed, uploadQueueStageState, validateInvoiceFile } from './uploadUtils';
+import { invoiceStatusCounts, invoicesForApprovalStatus, isInvoiceUploadResult, UPLOAD_QUEUE_STAGES, uploadExtractionFailed, uploadQueueStageState, uploadVisionMessage, validateInvoiceFile } from './uploadUtils';
 import './UploadPage.css';
 import { aiProcessingState, invoiceProcessingState } from './ocrRuntimeInfo';
 
@@ -43,11 +43,22 @@ function rejectionReason(invoice) {
   return history.find(entry => entry.action === 'rejected' && entry.reason)?.reason || '';
 }
 
-function uploadInvoiceFile(file, { onProgress, onUploaded }) {
+function uploadInvoiceFile(file, { onProgress, onUploaded, onStage }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const form = new FormData();
     form.append('file', file);
+    const progressId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    form.append('progress_id', progressId);
+    const polling = new AbortController();
+    async function poll() {
+      try {
+        const { stage } = await api(`/invoices/upload-progress/${progressId}`, { signal: polling.signal });
+        if (!polling.signal.aborted && ['ocr', 'ai', 'validation'].includes(stage)) onStage(stage);
+      } catch { /* The upload response remains authoritative if polling is unavailable. */ }
+      if (!polling.signal.aborted) setTimeout(poll, 350);
+    }
+    xhr.addEventListener('loadend', () => polling.abort());
     let uploadFinished = false;
     const makeError = message => {
       const error = new Error(message);
@@ -89,6 +100,7 @@ function uploadInvoiceFile(file, { onProgress, onUploaded }) {
     xhr.addEventListener('timeout', () => reject(makeError('Hết thời gian chờ phản hồi. Hãy kiểm tra Danh sách hóa đơn trước khi thử lại.')));
     xhr.addEventListener('abort', () => reject(makeError('Đã ngắt kết nối tải lên. Kiểm tra danh sách hóa đơn trước khi tải lại.')));
     xhr.send(form);
+    poll();
   });
 }
 
@@ -102,10 +114,12 @@ function UploadQueueStepper({ item }) {
       const Icon = state === 'complete' ? CheckCircle2 : state === 'active' ? LoaderCircle
         : warning ? AlertTriangle : state === 'failed' ? XCircle : state === 'unavailable' ? Minus
           : state === 'unknown' ? CircleHelp : queueStageIcons[stage.id];
-      const description = state === 'complete' ? (stage.id === 'done' ? 'Đã kết thúc' : 'Xong')
-        : state === 'active' ? 'Đang tải lên' : state === 'review' ? 'Cần kiểm tra'
-          : state === 'failed' ? (stage.id === 'ai' ? 'Không khả dụng' : 'Thất bại')
-            : state === 'unavailable' ? 'Bỏ qua' : state === 'unknown' ? 'Chưa xác định' : 'Chờ kết quả';
+      const visionMessage = stage.id === 'ai' && uploadVisionMessage(item.invoice?.upload_vision);
+      const description = visionMessage || (state === 'complete' ? (stage.id === 'done' ? 'Đã kết thúc' : 'Xong')
+        : state === 'active' ? ({ upload: 'Đang tải lên', ocr: 'Đang OCR', ai: 'Đang xử lý AI',
+          validation: 'Đang chuẩn bị kiểm tra' }[stage.id]) : state === 'review' ? 'Chờ kiểm tra'
+          : state === 'failed' ? (stage.id === 'ai' ? 'AI không khả dụng' : 'Thất bại')
+            : state === 'unavailable' ? (stage.id === 'ai' ? 'AI không khả dụng' : 'Bỏ qua') : state === 'unknown' ? 'Chưa xác định' : 'Chờ kết quả');
       return <li key={stage.id} className={`queue-step state-${warning ? 'review' : state}`}
         aria-current={state === 'active' ? 'step' : undefined}
         title={stage.id === 'done' ? `${description} · Hoàn tất xử lý không có nghĩa là đã xác minh hóa đơn.` : `${stage.label}: ${description}`}>
@@ -131,7 +145,10 @@ function UploadQueueItem({ item, onRetry, onReview }) {
     && item.invoice?.validation_status !== 'error';
   const localMethod = item.invoice?.source_type === 'xml' || /\.xml$/i.test(item.file.name) ? 'kết quả XML tại máy' : 'OCR dự phòng';
   const deferred = item.invoice?.ocr?.llm?.status === 'deferred';
-  const warning = fileIssue || (deferred && localResult ? 'AI tạm hoãn · Đã sử dụng kết quả tại máy' : '')
+  const vision = item.invoice?.upload_vision;
+  const visionWarning = vision && !uploadVisionMessage(vision) && localResult
+      ? 'AI không khả dụng. Kết quả OCR cục bộ đang chờ kiểm tra.' : '';
+  const warning = fileIssue || visionWarning || (deferred && localResult ? 'AI tạm hoãn · Đã sử dụng kết quả tại máy' : '')
     || (ai?.fallback ? (item.invoice?.ocr?.llm?.status === 'failed' && localResult && localMethod === 'OCR dự phòng'
     ? 'AI tạm thời không khả dụng · Đã sử dụng OCR dự phòng'
     : `${ai.label}${localResult ? ` · Đã sử dụng ${localMethod}` : ''}`) : '')
@@ -265,7 +282,9 @@ export default function UploadPage() {
     try {
       const invoice = await uploadInvoiceFile(item.file, {
         onProgress: progress => setQueue(current => current.map(entry => entry.id === id ? { ...entry, progress } : entry)),
-        onUploaded: () => setQueue(current => current.map(entry => entry.id === id ? { ...entry, phase: 'processing', progress: 100 } : entry)),
+        onUploaded: () => setQueue(current => current.map(entry => entry.id === id && entry.phase === 'transfer'
+          ? { ...entry, phase: 'processing', progress: 100 } : entry)),
+        onStage: phase => setQueue(current => current.map(entry => entry.id === id ? { ...entry, phase } : entry)),
       });
       if (invoice.validation_status === 'error' || uploadExtractionFailed(invoice)) {
         const extractionFailed = uploadExtractionFailed(invoice);

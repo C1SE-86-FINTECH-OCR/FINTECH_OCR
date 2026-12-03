@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_UPLOAD_BYTES, UPLOAD_QUEUE_STAGES, invoiceStatusCounts, invoicesForApprovalStatus, uploadQueueStageState, validateInvoiceFile } from '../src/uploadUtils.js';
+import { MAX_UPLOAD_BYTES, UPLOAD_QUEUE_STAGES, invoiceStatusCounts, invoicesForApprovalStatus, uploadQueueStageState, uploadVisionMessage, validateInvoiceFile } from '../src/uploadUtils.js';
+
+test('Vision messages distinguish provider errors, local-only uploads and completed review', () => {
+  const cases = [
+    [{ status: 'failed', reason: 'provider_error', http_status: 503 },
+      'Google Gemini tạm thời không phản hồi. OCR đã hoàn tất, vui lòng kiểm tra dữ liệu.'],
+    [{ status: 'failed', http_status: 429 }, 'Gemini đang đạt giới hạn lượt xử lý. Vui lòng kiểm tra kết quả OCR.'],
+    [{ status: 'unavailable', reason: 'no_sharing_consent' }, 'Chỉ xử lý bằng OCR cục bộ.'],
+    [{ status: 'unavailable', reason: 'unsupported_format' }, 'Định dạng này hiện chỉ xử lý bằng OCR cục bộ.'],
+    [{ status: 'completed' }, 'Gemini đã hoàn tất đối chiếu hóa đơn.'],
+    [{ reason: 'xml_no_issues' }, 'XML đã qua kiểm tra cục bộ. Không cần AI đối chiếu.'],
+    [{ reason: 'pdf_transfer_disabled' }, 'Cấu hình chưa cho phép gửi PDF gốc tới Gemini.'],
+    [{ reason: 'vision_admin_policy_unavailable' }, 'Không đọc được chính sách phê duyệt hoặc chính sách không hợp lệ.'],
+    [{ reason: 'pdf_coverage_unconfirmed' }, 'Chưa xác nhận được đầy đủ số trang PDF. Vui lòng kiểm tra thủ công.'],
+  ];
+  for (const [vision, message] of cases) assert.equal(uploadVisionMessage(vision), message);
+  assert.equal(uploadVisionMessage({ status: 'failed', reason: 'provider_error' }), '');
+});
 
 test('accepts supported invoice extensions case-insensitively within 20 MB', () => {
   for (const name of ['receipt.PDF', 'receipt.jpg', 'receipt.JPEG', 'receipt.png', 'receipt.xml']) {
