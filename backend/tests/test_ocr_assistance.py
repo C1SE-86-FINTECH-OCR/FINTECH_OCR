@@ -58,6 +58,15 @@ def test_clear_einvoice_has_no_assistance_targets():
         assert selection['status'] == 'no_candidates' and selection['targets'] == []
 
 
+def test_image_targets_follow_observed_cells_regardless_of_invoice_type(retail_ocr):
+    fields, items, metadata = retail_ocr
+    fields['document_type'] = 'einvoice'
+    assert assess_vision_assistance(fields, items, metadata)['status'] == 'candidates_available'
+    for ext in ('pdf', 'xml'):
+        metadata['source_format'] = ext
+        assert assess_vision_assistance(fields, items, metadata)['targets'] == []
+
+
 @pytest.mark.parametrize('boxes', [[], [[804, 1436, 808, 1501]], [[804, 1436, 1700, 1501]],
                                   [[804, 1436, float('nan'), 1501]]])
 def test_unsupported_crop_keeps_manual_review(retail_ocr, boxes):
@@ -78,3 +87,27 @@ def test_legacy_metadata_without_cell_evidence_is_not_assessed(retail_ocr):
     assert selection['status'] == 'not_assessed'
     assert selection['targets'] == []
     assert 'vision_assistance' not in metadata
+
+
+def test_only_located_header_and_ruled_grid_cells_are_selected(retail_ocr):
+    fields, items, metadata = retail_ocr
+    fields.update(invoice_date=None, invoice_number=None, total_amount=None)
+    metadata['retail']['fields'] = {
+        'invoice_date': {'state': 'unreadable', 'evidence': [{'lines': ['Ngày: 2?/11/2026']}]},
+        'invoice_number': {'state': 'unreadable', 'evidence': [{'lines': ['Mã hóa đơn:']}]},
+        'payable_amount': {'state': 'not_observed', 'evidence': []},
+    }
+    metadata['evidence']['pages'][0]['boxes'] = [
+        {'polygon': [[60, 50], [230, 50], [230, 72], [60, 72]], 'text': 'Ngày: 2?/11/2026'},
+        {'polygon': [[60, 95], [180, 95], [180, 117], [60, 117]], 'text': 'Mã hóa đơn:'},
+    ]
+    items.extend([{'line_no': 2, 'quantity': None, 'unit_price': None, 'amount': 50000}])
+    metadata['retail']['items'].append({
+        'line_no': 2, 'page': 1, 'source': 'ruled-grid',
+        'cells': {'quantity': ['I?', [600, 600, 650, 628]], 'unit_price': ['', [750, 600, 850, 628]]},
+    })
+    selection = assess_vision_assistance(fields, items, metadata)
+    assert [target['field'] for target in selection['targets']] == [
+        'invoice_date', 'items[1].description', 'items[1].unit', 'items[2].quantity',
+    ]
+    assert [target['field'] for target in selection['insufficient_evidence']] == ['invoice_number']

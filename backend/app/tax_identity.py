@@ -15,11 +15,22 @@ def folded(value):
 
 PARTY = re.compile(r'\b(?P<seller>(?:don|dxm)\s*v[ij]\s*ban\s*hang|nguoi ban(?: hang)?|nha cung cap|supplier|seller(?: name)?)\b|'
                    r'\b(?P<buyer>don\s*v[ij]\s*mua\s*hang|ten don vi mua hang|nguoi mua(?: hang)?|buyer(?: name)?)\b')
+_VI_TAX_LABEL = r'(?:m\s*[s5]\s*t|ma\s+s[o0]\s+thu[e3])'
+_EN_TAX_LABEL = r'tax\s*(?:code|[il]\s*d)'
 LABEL = re.compile(r'\b(?:(?P<prefix>seller|supplier|buyer)\s+)?'
-    r'(?:m\s*[s5]\s*t|ma\s+s[o0]\s+thu[e3]|tax\s*(?:code|[il]\s*d))\b'
+    rf'(?:{_VI_TAX_LABEL}\b(?:[^\S\r\n]*\({_EN_TAX_LABEL}\))?|'
+    rf'{_EN_TAX_LABEL}\b(?:[^\S\r\n]*\({_VI_TAX_LABEL}\))?)'
     r'(?:\s+(?P<suffix>nguoi ban|nguoi mua|seller|supplier|buyer))?\s*[:;：#]?\s*')
 PERSONAL = re.compile(r'\b(?:ho kinh doanh|ca nhan|so dinh danh ca nhan|personal tax)\b')
 STOP = re.compile(r'^(?:stt|ten hang|description|tong tien|subtotal|grand total|ghi chu|note|ky ten)\b')
+_SOFTWARE_NOTICE = re.compile(
+    r'\b(?:(?:phat hanh|khoi tao|tao|lap|in)\s+(?:boi|bang|tu|qua|tren)\s+(?:he thong\s+)?phan mem|'
+    r'(?:nha cung cap|don vi cung cap)\s+(?:phan mem|dich vu hoa don dien tu)|'
+    r'(?:issued|generated|created|printed)\s+(?:by|with|using|via)\s+(?:the\s+)?'
+    r'(?:[a-z0-9-]+\s+){0,3}(?:software|invoicing platform)|'
+    r'(?:invoice\s+)?software\s+(?:provider|vendor)|powered by)\b'
+)
+_ITEM_HEADER = re.compile(r'^(?:stt|(?:item\s+)?no\.?)\b.*\b(?:ten hang|description|item name|product)\b')
 
 
 def normalize_identifier(literal, *, personal=False):
@@ -75,17 +86,29 @@ def _scan(text, page=1, scope=None, source='text', boxes=None):
         if len(candidates)>=64:
             break
         line=sum(offset<=match.start() for offset in offsets)-1
-        if 0<=line<len(lines) and STOP.match(lines[line].strip()):
+        current = lines[line] if 0 <= line < len(lines) else ''
+        before_label = current[:match.start()-offsets[line]]
+        software = bool(_SOFTWARE_NOTICE.search(before_label) or (
+            line > 0 and not before_label.strip()
+            and _SOFTWARE_NOTICE.search(lines[line-1]) and not LABEL.search(lines[line-1])
+        ))
+        if not software and STOP.match(current.strip()):
             continue
         previous=lines[max(0,line-24):line+1]
         role=scope
         explicit=match['prefix'] or match['suffix']
-        if explicit:
+        if software:
+            role='software_provider'
+        elif explicit:
             role='buyer' if explicit in ('buyer','nguoi mua') else 'seller'
         else:
             context_lines = previous[:-1]+[plain[offsets[line]:match.start()]] if offsets else previous
             blocked=False
             for before in reversed(context_lines):
+                if _SOFTWARE_NOTICE.search(before):
+                    blocked=True
+                    role=None
+                    break
                 # A tax label containing "nguoi mua" is not a new party header.
                 if LABEL.search(before):
                     continue
@@ -109,7 +132,7 @@ def _scan(text, page=1, scope=None, source='text', boxes=None):
         # delimit the leading generic seller cell (the Task 4.2 same-line case).
         tail=plain[match.end():]
         following=LABEL.search(tail.split('\n',1)[0])
-        if not explicit and following and following['prefix']=='buyer' and any(
+        if not software and not explicit and following and following['prefix']=='buyer' and any(
                 {party.lastgroup for party in PARTY.finditer(p)}=={'seller','buyer'} for p in previous):
             role='seller'
         personal_lines=previous[-8:]
@@ -143,6 +166,8 @@ def _word_regions(words):
     rows=_spatial_lines(words)
     divider=None
     for row in rows:
+        if _ITEM_HEADER.search(folded(' '.join(str(w[4]) for w in row)).strip()):
+            break  # Footer signatures cannot define header columns.
         found={}
         for i,w in enumerate(row):
             label=PARTY.match(folded(' '.join(str(v[4]) for v in row[i:i+5])))
@@ -191,10 +216,13 @@ def tax_identity(raw, *, pages=None, structured=None, source_format=None, incomp
                     spatial.extend(_scan(text,number,role,'coordinates',boxes))
             # Coordinate roles outrank flattened reading order only for codes
             # explicitly supported by those coordinate regions.
-            spatial_values={c['value'] for c in spatial if c['value'] and c['role']}
-            candidates.extend(c for c in text_candidates if c['value'] not in spatial_values)
-            candidates.extend(spatial)
-            candidates.extend(page.get('tax_crop_candidates',[]))
+            spatial_values={c['value'] for c in spatial if c['value'] and c['role'] in ('seller','buyer')}
+            page_candidates=[c for c in text_candidates if c['role']=='software_provider' or c['value'] not in spatial_values]
+            page_candidates.extend(spatial)
+            page_candidates.extend(page.get('tax_crop_candidates',[]))
+            software_values={c['value'] for c in page_candidates if c['role']=='software_provider' and c['value']}
+            candidates.extend(c for c in page_candidates
+                              if c['role']=='software_provider' or c['value'] not in software_values)
         if pages and not incomplete:
             authoritative=all(p.get('source')=='pdf-text' and p.get('text_complete') for p in pages)
     result={'candidates':candidates[:128],'roles':{}}
@@ -230,7 +258,7 @@ def recover_tax_regions(image, words, *, page=1, budget=None):
     output=[]
     for text,boxes,role,right_boundary in _word_regions(words):
         for candidate in _scan(text,page,role,'coordinates',boxes):
-            if candidate['value'] or not candidate.get('bbox'):
+            if candidate['value'] or candidate['role']=='software_provider' or not candidate.get('bbox'):
                 continue
             if budget['remaining']<=0 or monotonic()-budget['started']>10:
                 return output

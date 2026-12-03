@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canSaveVisionSelection, requestVision, stageVisionCell, visionCells, visionStatusMessage, visionTargets } from '../src/invoiceVision.js';
+import { canRetryVision, canSaveVisionSelection, stageVisionCell, visionCells, visionStatusMessage, visionTargets } from '../src/invoiceVision.js';
 
 const employee = { role: 'employee' };
 const field = 'items[1].unit';
@@ -13,6 +13,16 @@ const data = { id: 2, document_type: 'bill', extraction_state: { status: 'comple
 const response = { status: 'completed', version: 1, extraction_run_id: 4, revision: 'revision', request_key: 'request',
   proposal: { cells: [{ field, value: { value: 'Thùng', evidence: '10 Thùng' } },
     { field: 'items[1].amount', value: { value: '999', evidence: '999' } }] } };
+
+test('Legacy out-of-scope review can retry only when explicitly allowed by the backend', () => {
+  const review = { ...view, review_status: 'available' };
+  const failure = { ...response, mode: 'review', status: 'failed', reason: 'out_of_scope' };
+  assert.equal(canRetryVision(review, failure, true), false);
+  assert.equal(canRetryVision(review, { ...failure, can_retry: true }, true), true);
+  assert.equal(canRetryVision(review, { ...failure, can_retry: false }, true), false);
+  assert.equal(canRetryVision(review, { ...failure, can_retry: true, revision: 'stale' }, true), false);
+  assert.equal(canRetryVision(review, { ...failure, can_retry: true }, false), false);
+});
 
 test('Only eligible item text cells are available to an employee with edit access', () => {
   assert.deepEqual(visionTargets(data, employee, true), [target]);
@@ -42,20 +52,55 @@ test('A stale revision, replaced row or locked invoice prevents staging or savin
   assert.equal(canSaveVisionSelection(response, undefined, form, data), false);
 });
 
-test('Only an explicit click dispatches the batched Gemini request', async () => {
+test('A printed total is shown as read and only its normalized value enters the draft', () => {
+  const field = 'total_amount';
+  const target = { field, line_no: null, item_id: null };
+  const invoice = { ...data, total_amount: null, vision_assistance: { ...view, targets: [target] } };
+  const proposal = { ...response, proposal: { cells: [{ field, normalized_value: '190000',
+    value: { value: '190.000', evidence: 'Thanh toán: 190.000' } }] } };
+  const draft = { total_amount: '', items: [item] };
+  assert.deepEqual(visionTargets(invoice, employee, true), [target]);
+  assert.equal(visionCells(invoice.vision_assistance, [target], proposal)[0].value, '190.000');
+  assert.deepEqual(stageVisionCell(draft, invoice, [target], proposal, field), { ...draft, total_amount: '190000' });
+  assert.equal(stageVisionCell({ ...draft, total_amount: '20' }, invoice, [target], proposal, field), null);
+  assert.equal(draft.total_amount, '');
+});
+
+test('Upload and eligible detail retry leave sharing authorization to the Backend', () => {
   const panel = readFileSync(new URL('../src/InvoiceVisionPanel.jsx', import.meta.url), 'utf8');
-  assert.match(panel, /onClick=\{handleRequest\}/);
-  assert.match(panel, /async function handleRequest\(\)[\s\S]*?await requestVision\(/);
-  assert.doesNotMatch(panel, /useEffect|useLayoutEffect/);
-  const calls = [];
-  await requestVision((...args) => calls.push(args), data.id, view, [target]);
-  assert.deepEqual(calls, [['/invoices/2/vision-proposals',
-    { method: 'POST', body: { extraction_run_id: 4, revision: 'revision', fields: [field] } }]]);
+  const upload = readFileSync(new URL('../src/UploadPage.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /Yêu cầu Gemini/);
+  assert.match(panel, /showRetry &&/);
+  assert.match(panel, /retry_request_key: response.request_key/);
+  assert.match(panel, /retryLock.current \|\| busy \|\| !showRetry/);
+  assert.match(panel, /Kiểm tra dữ liệu và đề xuất/);
+  assert.doesNotMatch(upload, /vision_sharing_terms|vision_sharing_scope|shareImage/);
+  assert.doesNotMatch(panel, /image_transfer_confirmed|sharing_terms_version/);
+});
+
+test('A review with no OCR targets stages an evidenced new row once', () => {
+  const invoice = { ...data, vision_assistance: { ...view, review_status: 'available', targets: [] } };
+  const proposal = { ...response, mode: 'review', proposal: { new_rows: [{ field: 'new_items[2]',
+    position: 2, values: { description: 'Trà', quantity: '1', unit: null, unit_price: null, amount: null } }] } };
+  const draft = { items: [item] };
+  assert.deepEqual(visionTargets(invoice, employee, true), []);
+  const staged = stageVisionCell(draft, invoice, [], proposal, 'new_items[2]');
+  assert.equal(staged.items[1].description, 'Trà');
+  assert.equal(staged.items[1].unit, '');
+  assert.equal(stageVisionCell(staged, invoice, [], proposal, 'new_items[2]'), null);
+  assert.equal(draft.items.length, 1);
 });
 
 test('Quota, timeout, denied permission and network failures have distinct messages', () => {
   assert.match(visionStatusMessage('deferred', 'rate_limit'), /giới hạn/);
+  assert.match(visionStatusMessage('deferred', 'rate_limit'), /thủ công/);
+  assert.match(visionStatusMessage('deferred', 'project_busy'), /thử lại sau/);
   assert.match(visionStatusMessage('failed', 'timeout'), /thời gian chờ/);
   assert.match(visionStatusMessage('failed', 'network'), /kết nối/);
   assert.match(visionStatusMessage('failed', undefined, 403), /từ chối/);
+  assert.match(visionStatusMessage('configuration_unapproved'), /chưa được cấu hình/);
+  assert.match(visionStatusMessage('admin_scope_required'), /tổ chức phê duyệt/);
+  assert.match(visionStatusMessage('failed', 'provider_invalid_request'), /HTTP 400/);
+  assert.match(visionStatusMessage('failed', 'provider_access_denied'), /Google Gemini từ chối quyền/);
+  assert.match(visionStatusMessage('failed', 'provider_network_error'), /Backend không kết nối được với Google/);
 });

@@ -6,6 +6,8 @@ Bộ test dùng PostgreSQL thật dành riêng cho kiểm thử và Gemini Visio
 
 Dùng một PostgreSQL thử nghiệm đã chạy sẵn trên loopback. Ưu tiên instance dành riêng cho kiểm thử, dùng database bảo trì `postgres` của instance đó. Không lấy DSN hoặc tài khoản từ `.env`. Không dùng database ứng dụng, bản sao chứa hóa đơn thật, tài khoản quản trị làm role của pytest, hoặc database từng dùng cho ca khác còn sót dữ liệu. Máy chạy nên chặn kết nối ra Internet.
 
+Có thể dùng container thử nghiệm `fintech_hybrid_test_pg` nếu máy đã có sẵn. Pytest xác minh DSN và database qua kết nối PostgreSQL. Tên container không phải điều kiện của bộ test.
+
 Trong PowerShell, từ thư mục gốc dự án, nhập port **đang có** của PostgreSQL thử nghiệm và tài khoản quản trị của instance đó. `psql` có thể hỏi mật khẩu quản trị tương tác.
 
 ```powershell

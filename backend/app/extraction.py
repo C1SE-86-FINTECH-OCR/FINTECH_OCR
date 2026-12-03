@@ -80,7 +80,7 @@ def _parse_xml(data: bytes):
     safe and keeps the uploaded source bytes untouched on disk.
     """
     normalized = data.removeprefix(b"\xef\xbb\xbf").lstrip(b" \t\r\n")
-    if re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", normalized, re.I):
+    if re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", normalized.replace(b"\x00", b""), re.I):
         raise ValueError("XML có DTD/entity không được chấp nhận")
     return ET.fromstring(normalized)
 
@@ -787,6 +787,9 @@ def _lines(raw: str):
     return [(s, _plain(s)) for s in lines]
 
 
+_VIETNAMESE_DATE_VALUE = r'(\d{1,2})\s+thang(?:\s*\(month\))?\s+(\d{1,2})\s+nam(?:\s*\(year\))?\s+(\d{4})'
+
+
 def _get_date(lines) -> date | None:
     # Prefer the heading date over "Ngày chuyển đổi" / signing dates below tables.
     for original, plain in lines:
@@ -816,11 +819,6 @@ def _get_date(lines) -> date | None:
 
 
 def _invoice_number(lines) -> str | None:
-    for index,(_original,plain) in enumerate(lines[:-1]):
-        if re.fullmatch(r'(?:so(?: hoa don)?|invoice (?:no\.?|number))\s*[:;.#]?',plain):
-            following=lines[index+1][0].strip()
-            if re.fullmatch(r'[0-9]{4,16}',following):
-                return following
     for original, plain in lines:
         # Explicit invoice numbers take precedence over "Mẫu số"/"Ký hiệu".
         for pattern in (
@@ -976,6 +974,52 @@ def _invoice_symbol(lines) -> str | None:
     return None
 
 
+_HEADER_LABELS = {
+    'invoice_number': (r'(?:so(?: hoa don| hdon| bill)?|invoice (?:no\.?|number)|receipt (?:no\.?|number))',
+                       r'(?:no\.?|number|invoice (?:no\.?|number))'),
+    'invoice_symbol': (r'(?:ky hieu(?: hoa don)?|invoice (?:symbol|series)|series)',
+                       r'(?:invoice )?(?:symbol|series|serial)'),
+    'invoice_date': (r'(?:ngay(?: lap| hoa don)?|invoice date|issue date|date of issue|date|issued)',
+                     r'(?:invoice date|issue date|date of issue|date|issued)'),
+}
+
+
+def _document_header_fields(raw):
+    """Link explicit header labels to a literal on the same or next line."""
+    patterns = {
+        key: re.compile(r'^(?:' + label + r')(?:\s*\(' + translation +
+                        r'\))?(?=\s|[:;.#]|$)\s*[:;.#]?\s*(.*)$')
+        for key, (label, translation) in _HEADER_LABELS.items()
+    }
+    values = {key: set() for key in patterns}
+    for page in raw.split('\f'):
+        lines = [_plain(' '.join(line.split())) for line in page.splitlines()]
+        for index, line in enumerate(lines):
+            if re.match(r'^(?:stt|ten hang|description|cong tien|subtotal|tong tien|grand total|ky ten)\b', line):
+                break
+            for key, pattern in patterns.items():
+                match = pattern.fullmatch(line)
+                if not match:
+                    continue
+                literal = match[1] or (lines[index + 1] if index + 1 < len(lines) else '')
+                if key == 'invoice_date':
+                    vietnamese = re.fullmatch(_VIETNAMESE_DATE_VALUE, literal)
+                    if vietnamese:
+                        try:
+                            values[key].add(date(int(vietnamese[3]), int(vietnamese[2]), int(vietnamese[1])))
+                        except ValueError:
+                            pass
+                    elif re.fullmatch(r'(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}-\d{2}-\d{2})', literal):
+                        value = _get_date([('', 'ngay ' + literal)])
+                        if value is not None:
+                            values[key].add(value)
+                elif re.fullmatch(r'[a-z0-9][a-z0-9/-]{2,31}', literal) and re.search(r'\d', literal):
+                    if key == 'invoice_symbol' or len(literal) >= 4:
+                        values[key].add(literal.upper())
+    return {key: next(iter(candidates)) if len(candidates) == 1 else None
+            for key, candidates in values.items() if candidates}
+
+
 def _buyer_and_tax(lines):
     fields = _party_fields(lines)
     return fields['buyer_name'], fields['buyer_tax_code']
@@ -1009,9 +1053,11 @@ def _qr_url(raw: str) -> str | None:
 
 
 def extract_fields(raw: str, ext: str) -> dict:
-    lines = _lines(current_document_text(raw or ""))
-    number = _invoice_number(lines)
-    issued = _get_date(lines)
+    current = current_document_text(raw or "", preserve_line_gaps=True)
+    lines = _lines(current)
+    header = _document_header_fields(current)
+    number = header['invoice_number'] if 'invoice_number' in header else _invoice_number(lines)
+    issued = header['invoice_date'] if 'invoice_date' in header else _get_date(lines)
     parties = _party_fields(lines)
     seller, seller_tax = parties['seller_name'],parties['seller_tax_code']
     total, vat_rate = _amount_and_vat(lines)
@@ -1019,7 +1065,7 @@ def extract_fields(raw: str, ext: str) -> dict:
     buyer, buyer_tax = parties['buyer_name'],parties['buyer_tax_code']
     fields = {
         "invoice_number": number,
-        "invoice_symbol": _invoice_symbol(lines),
+        "invoice_symbol": header['invoice_symbol'] if 'invoice_symbol' in header else _invoice_symbol(lines),
         "invoice_date": issued,
         "seller_name": seller,
         "seller_tax_code": seller_tax,

@@ -9,7 +9,7 @@ from . import extraction as parser
 
 
 _TITLE = r'(?:hoa don ban (?:hang|le)|phieu ban hang|sales (?:receipt|invoice)|retail receipt)'
-_MERCHANT = r'(?:npp|nha phan phoi|cua hang|tap hoa|sieu thi|nha hang)\b'
+_MERCHANT = r'(?:npp|nha phan phoi|cua hang|tap hoa|sieu thi|nha hang|cong ty)\b'
 _OPTIONAL_FIELDS = {
     'invoice_number': r'(?:ma|so) (?:hoa don|hd|bill|phieu)|(?:receipt|invoice) (?:no\.?|number)',
     'seller_name': r'ten (?:cua hang|nguoi ban)|don vi ban hang|supplier|merchant',
@@ -52,6 +52,10 @@ def _field_observations(raw_lines, layout_lines, title_index):
     for index, line in enumerate(lines):
         plain = parser._plain(line)
         label, literal = _split_label(line)
+        if (title_index is not None and title_index - 8 <= index <= title_index + 4
+                and index < len(raw_lines) and label in ('so', 'se')
+                and re.fullmatch(r'[A-Za-z]{1,10}[-/]?\d{3,}', literal)):
+            add('invoice_number', literal, line)
         issued = _DATE_TIME.fullmatch(plain)
         if issued:
             try:
@@ -343,6 +347,9 @@ def _image_table_rows(page, read_cells):
             'unit': _cell_observation(source_cells['unit'], reads.get('unit', []),
                                       [requests['unit']] if 'unit' in requests else [],
                                       resolved=unit is not None, reviewed=bool(source_cells['unit'])),
+            'unit_price': _cell_observation(source_cells['unit_price'], reads.get('unit_price', []),
+                                            [requests['unit_price']] if 'unit_price' in requests else [],
+                                            resolved=price is not None, reviewed='unit_price' in requests),
         }
         evidence.append({'line_no': len(rows), 'source': 'layout', 'page': page['page'],
                          'cells': source_cells, 'crop_reads': reads, 'cell_observations': cell_observations,
@@ -407,7 +414,7 @@ def reread_image_cells(data, requests):
     return output
 
 
-def extract_retail(raw, fields, items, pages, *, read_cells=None):
+def extract_retail(raw, fields, items, pages, *, read_cells=None, read_grid=None):
     """Return projections and a versioned audit record for a supported bill."""
     if fields.get('document_type') == 'einvoice':
         return None
@@ -440,6 +447,11 @@ def extract_retail(raw, fields, items, pages, *, read_cells=None):
         image_page = next((page for page in pages if page.get('source') == 'image-ocr'), None)
         if image_page is not None:
             rows, item_evidence = _image_table_rows(image_page, read_cells)
+            if not rows and read_grid is not None:
+                recovered, evidence, summary = read_grid(image_page)
+                if recovered:
+                    rows, item_evidence = recovered, evidence
+                    observations = _field_observations(lines, [*layout_financial, *summary], title_index)
 
     incoming = {'document_type': 'bill'}
     for key in ('invoice_number', 'invoice_date', 'seller_name', 'buyer_name'):

@@ -14,6 +14,7 @@ export function reviewMoney(value) {
 }
 export function reviewFieldState(data,key,value,originalValue) {
   if (String(value??'')!==String(originalValue??'')) return {state:'unsaved',label:'Chưa lưu'};
+  if (key.startsWith('items[') && String(value??'').trim()==='') return {state:'insufficient_evidence',label:'Chưa có dữ liệu'};
   if (data.extraction_review?.edited_fields?.some(field=>field===key || key.startsWith(field+'.'))) return {state:'corrected',label:'Đã chỉnh sửa'};
   const observation=data.ocr?.field_observations?.[key]?.state;
   const states={extracted:'Đã trích xuất',needs_review:'Cần kiểm tra',uncertain:'Cần kiểm tra',

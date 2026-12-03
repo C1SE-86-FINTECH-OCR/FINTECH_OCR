@@ -53,6 +53,8 @@ class ApprovedUploadScope:
     sensitivity: str = 'not_assessed'
     authorized_source_roots: tuple[Path, ...] = ()
     requires_source_proof: bool = False
+    vision_document_types: frozenset[str] = frozenset()
+    vision_all_employees: bool = False
 
 
 def _policy_path(value):
@@ -78,6 +80,19 @@ def load_approved_upload_scope(value):
             or path.suffix.lower() != '.json' or path.stat().st_size > 256_000):
         raise ValueError('Administrator scope policy must be a small JSON file outside Git')
     data = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=_unique_object)
+    vision_types = frozenset()
+    vision_all_employees = False
+    vision_keys = {'image_transfer_approved', 'vision_document_types', 'vision_employee_access'}
+    if isinstance(data, dict) and vision_keys & data.keys():
+        types = data.get('vision_document_types')
+        access = data.get('vision_employee_access', 'listed')
+        if (data.get('image_transfer_approved') is not True or not isinstance(types, list) or not types
+                or any(type(kind) is not str or kind not in ('bill', 'einvoice') for kind in types)
+                or len(set(types)) != len(types) or access not in ('listed', 'all')):
+            raise ValueError('Vision requires explicit image approval and document types')
+        vision_types = frozenset(types)
+        vision_all_employees = access == 'all'
+        data = {key: val for key, val in data.items() if key not in vision_keys}
     common = {'enabled', 'scope_id', 'scope_basis', 'description', 'user_ids', 'file_types',
               'data_class', 'external_transfer_approved', 'approval_reference'}
     legacy = common | {'non_sensitive_confirmed'}
@@ -90,6 +105,8 @@ def load_approved_upload_scope(value):
     source_roots = ()
     rights_based = set(data) in (rights_account, rights_sources)
     requires_source_proof = set(data) == rights_sources
+    if vision_all_employees and not rights_based:
+        raise ValueError('Organization-wide Vision requires a rights-based administrator policy')
     sensitivity = 'non_sensitive'
     if rights_based:
         basis = 'authorized_source_documents' if requires_source_proof else 'administrator_authorized_uploads'
@@ -119,7 +136,7 @@ def load_approved_upload_scope(value):
           or data['data_class'] not in ('sample', 'approved_non_sensitive')):
         raise ValueError('Legacy scope needs its explicit non-sensitive domain approval')
     users, types = data['user_ids'], data['file_types']
-    if (not isinstance(users, list) or not users or len(users) > 10_000
+    if (not isinstance(users, list) or (not users and not vision_all_employees) or len(users) > 10_000
             or any(type(user) is not int or user <= 0 for user in users)
             or len(set(users)) != len(users)
             or not isinstance(types, list) or not types or any(type(t) is not str for t in types)
@@ -127,7 +144,7 @@ def load_approved_upload_scope(value):
         raise ValueError('Upload scope needs explicit uploader IDs and supported file types')
     return ApprovedUploadScope(data['scope_id'].strip(), data['description'].strip(), frozenset(users),
                                frozenset(types), data['data_class'], data['approval_reference'].strip(),
-                               sensitivity, source_roots, requires_source_proof)
+                               sensitivity, source_roots, requires_source_proof, vision_types, vision_all_employees)
 
 
 def _source_member(scope, value, digest, file_type, *, size=None, deadline=None):
@@ -191,6 +208,41 @@ def _find_authorized_source(scope, digest, file_type, size):
         except OSError:
             continue
     return None
+
+
+def approved_vision_scope(settings, data, file_type, *, user_id, invoice_id, document_type, storage_root,
+                          audit=False, sharing_scope=None):
+    """Apply an existing image grant to the uploader and exact stored bytes."""
+    detailed = getattr(settings, 'gemini_vision_system_policy_enabled', False)
+    if not settings.gemini_auto_policy_enabled:
+        return None, 'vision_admin_policy_disabled' if detailed else 'vision_admin_scope_required'
+    try:
+        path = _policy_path(settings.gemini_auto_policy_path)
+        scope = load_approved_upload_scope(str(path))
+        if (scope.sensitivity != 'non_sensitive' or type(user_id) is not int or user_id <= 0
+                or (not scope.vision_all_employees and user_id not in scope.user_ids)
+                or file_type not in scope.file_types or document_type not in scope.vision_document_types):
+            return None, 'vision_admin_scope_required'
+        digest = sha256(data).hexdigest()
+        source = None
+        if scope.requires_source_proof:
+            root = storage_root.resolve()
+            if any(root.is_relative_to(p) or p.is_relative_to(root) for p in scope.authorized_source_roots):
+                return None, 'vision_admin_scope_required'
+            source = _find_authorized_source(scope, digest, file_type, len(data))
+            if source is None:
+                return None, 'vision_admin_scope_required'
+        approval = ApprovedFreeDocument(digest, scope.data_class, scope.approval_reference,
+                                       scope_policy_path=str(path), scope_id=scope.scope_id,
+                                       user_id=user_id, file_type=file_type, sensitivity=scope.sensitivity,
+                                       authority_source_path=source)
+        if audit:
+            return _audit_document_approval(settings, approval, invoice_id, 'approved_scope',
+                                            channel='vision', document_type=document_type,
+                                            organization_scope=scope.vision_all_employees, sharing_scope=sharing_scope)
+        return approval, 'approved'
+    except (OSError, ValueError, TypeError):
+        return None, 'vision_admin_policy_unavailable' if detailed else 'vision_admin_scope_required'
 
 
 @contextmanager
@@ -321,22 +373,91 @@ def automatic_document_approval(settings, data, *, user_id, invoice_id, provider
         return None, 'policy_unavailable'
     if approval is None:
         return None, 'document_not_approved'
+    return _audit_document_approval(settings, approval, invoice_id, mode, file_type=file_type, user_id=user_id)
+
+
+VISION_SHARING_TERMS_VERSION = 1
+VISION_DOCUMENT_SCOPES = {'pdf': 'pdf_original', 'xml': 'xml_issue_summary'}
+
+
+def vision_uses_attestation(settings):
+    """An explicitly enabled administrator scope takes precedence over the legacy setting."""
+    system_scope = (getattr(settings, 'gemini_vision_system_policy_enabled', False)
+                    and getattr(settings, 'gemini_auto_policy_enabled', False)
+                    and getattr(settings, 'gemini_auto_policy_mode', 'manifest') == 'approved_scope')
+    return (getattr(settings, 'gemini_vision_sharing_mode', 'admin_approval') == 'user_attestation'
+            and not system_scope and not vision_authorized_uploads(settings))
+
+
+def vision_authorized_uploads(settings):
+    return getattr(settings, 'gemini_vision_authorized_uploads_only', False) is True
+
+
+def authorized_upload_vision_grant(settings, data, file_type, *, user_id, invoice_id, document_type,
+                                   sharing_scope=None, audit=False):
+    if not vision_authorized_uploads(settings) or type(user_id) is not int or user_id <= 0:
+        return None, 'vision_authorized_uploads_required'
+    if file_type in VISION_DOCUMENT_SCOPES and sharing_scope != VISION_DOCUMENT_SCOPES[file_type]:
+        return None, 'vision_document_scope_required'
+    grant = ApprovedFreeDocument(sha256(data).hexdigest(), 'authorized_upload_environment',
+                                 '', user_id=user_id, file_type=file_type, sensitivity='non_sensitive')
+    if audit:
+        return _audit_document_approval(settings, grant, invoice_id, 'authorized_upload_environment',
+                                        channel='vision', document_type=document_type, sharing_scope=sharing_scope)
+    return grant, 'approved'
+
+
+def attested_vision_image(settings, data, file_type, *, user_id, invoice_id, document_type,
+                          sharing_terms_version=None, sharing_scope=None, audit=False):
+    if (type(sharing_terms_version) is not int or sharing_terms_version != VISION_SHARING_TERMS_VERSION
+            or type(user_id) is not int or user_id <= 0):
+        return None, 'vision_sharing_authority_required'
+    if file_type in VISION_DOCUMENT_SCOPES and sharing_scope != VISION_DOCUMENT_SCOPES[file_type]:
+        return None, 'vision_document_scope_required'
+    grant = ApprovedFreeDocument(sha256(data).hexdigest(), 'user_attested_non_sensitive',
+                                 settings.gemini_approval_reference, user_id=user_id,
+                                 file_type=file_type, sensitivity='user_attested_non_sensitive')
+    if audit:
+        return _audit_document_approval(settings, grant, invoice_id, 'user_attestation',
+                                        channel='vision', document_type=document_type, sharing_scope=sharing_scope)
+    return grant, 'approved'
+
+
+def _audit_document_approval(settings, approval, invoice_id, mode, *, channel='text', document_type=None,
+                             file_type=None, user_id=None, organization_scope=False, sharing_scope=None):
     repository = Path(__file__).resolve().parents[2]
     root = Path(settings.gemini_policy_audit_dir).resolve()
     if root.is_relative_to(repository) or any((parent / '.git').exists() for parent in (root, *root.parents)):
         return None, 'decision_store_unavailable'
     event_id = str(uuid4())
-    record = {'event_id': event_id, 'user_id': user_id, 'invoice_id': invoice_id,
+    record = {'event_id': event_id, 'user_id': approval.user_id if user_id is None else user_id,
+              'invoice_id': invoice_id, 'channel': channel,
               'created_at': datetime.now(timezone.utc).isoformat(),
-              'sha256': digest, 'data_class': approval.data_class,
+              'sha256': approval.sha256, 'data_class': approval.data_class,
               'document_approval_reference': approval.approval_reference,
               'processing_approval_reference': settings.gemini_approval_reference,
               'free_tier_reference': settings.gemini_free_tier_reference,
-              'policy_mode': mode, 'scope_id': approval.scope_id, 'file_type': file_type,
+              'policy_mode': mode, 'scope_id': approval.scope_id,
+              'file_type': approval.file_type if file_type is None else file_type,
               'sensitivity': approval.sensitivity,
               'scope_membership': ('administrator_source_bytes' if approval.authority_source_path else
+                                   'administrator_organization_scope' if organization_scope else
                                    'administrator_account_scope' if approval.data_class == 'authorized_invoice' else 'legacy_grant'),
               'meaning': 'Applied existing administrator approval; not new consent, data classification or G13 acceptance'}
+    if document_type is not None:
+        record['document_type'] = document_type
+    if sharing_scope:
+        record['sharing_scope'] = sharing_scope
+    if mode == 'user_attestation':
+        record.pop('document_approval_reference')
+        record.update(sharing_terms_version=VISION_SHARING_TERMS_VERSION,
+                      scope_membership='user_document_attestation',
+                      meaning='Uploader attested sharing authority and non-sensitive data for these exact bytes.')
+    elif mode == 'authorized_upload_environment':
+        record.pop('document_approval_reference')
+        record.pop('processing_approval_reference')
+        record.update(scope_membership='authorized_upload_environment',
+                      meaning='Deployment operator restricted uploads to authorized, non-sensitive documents.')
     try:
         root.mkdir(parents=True, exist_ok=True)
         # No invoice text, filenames or credentials are stored in the audit.

@@ -210,6 +210,8 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
                              'reason': observation.get('opencv_status'), 'requires_review': True})
     rates = extraction._observed_vat_rates(extraction._lines(extraction.current_document_text(result.raw_text)))
     if len(rates) > 1:
+        if source_format != 'xml':
+            result.fields = {**result.fields, 'vat_rate': None}
         findings.append({'code': 'OCR_MULTIPLE_VAT_RATE_OBSERVATIONS', 'field': 'vat_rate',
                          'observed_values': sorted(rates), 'requires_review': True})
     metadata['findings'] = list(findings)
@@ -305,7 +307,7 @@ def _complete_ocr_result(result, pipeline, source_format=None, *, allow_llm=True
             'state':observation['state'],'source_format':source_format}
     if metadata.get('used_pipeline') == 'current':
         from .ocr_assistance import assess_vision_assistance
-        metadata['vision_assistance'] = assess_vision_assistance(result.fields, result.items, metadata)
+        metadata['vision_assistance'] = assess_vision_assistance(fields, items, metadata)
     return OCRResult(fields, items, result.raw_text, result.method, metadata)
 
 
@@ -522,9 +524,11 @@ def _extract_document(data, ext, *, pipeline='current', fallback=True, max_pages
                         'coverage_incomplete': True, 'requires_review': True}
         if ext in ('jpg', 'jpeg', 'png', 'pdf'):
             from .retail_receipt import extract_retail, reread_image_cells
+            from .retail_grid import reread_ruled_table
             read_cells = (lambda requests: reread_image_cells(data, requests)) if ext != 'pdf' and reader is extraction.text_from_file else None
             retail = extract_retail(raw, fields, rows, (metadata.get('evidence') or {}).get('pages', []),
-                                    read_cells=read_cells)
+                                    read_cells=read_cells,
+                                    read_grid=(lambda page: reread_ruled_table(data, page)) if read_cells else None)
             if retail is not None:
                 fields, rows, metadata['retail'], retail_findings = retail
                 metadata['findings'] = [*metadata.get('findings', []), *retail_findings]

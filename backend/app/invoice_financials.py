@@ -34,7 +34,7 @@ def reference_line_indices(lines):
     """
     ignored, related, pending_value, narrative = set(), False, False, False
     attribute = re.compile(r'^(?:so hoa don|so(?=\s*[:：]|\s*$)|ky hieu(?: hoa don)?|ngay(?: lap| hoa don)?|'
-                           r'invoice (?:no\.?|number|date|symbol)|series|issue date)'
+                           r'invoice (?:no\.?|number|date|symbol|series)|series|issue date|date of issue)'
                            r'(?:\s*[:：]\s*|\s+(?=[a-z0-9])|$)(.*)$')
     for index, original in enumerate(lines):
         plain = folded(original).strip(' |')
@@ -91,13 +91,14 @@ def party_name_literal(value):
     """Remove nested, explicit name labels only; keep the printed name."""
     if not isinstance(value, str):
         return value
+    value = re.sub(r'^\s*(?:[:：]\s*)+', '', value)
     for _ in range(2):
         parts = re.split('[:：]', value, maxsplit=1)
         if len(parts) != 2 or not re.fullmatch(
                 r'ten (?:don vi|cong ty)|company name|ho ten|name',
                 folded(re.sub(r'\([^)]*\)', '', parts[0])).strip()):
             break
-        value = parts[1].strip()
+        value = re.sub(r'^\s*(?:[:：]\s*)+', '', parts[1].strip())
     return value
 
 
@@ -333,6 +334,22 @@ LABELS = (
     ('payable', r'tong (?:cong )?(?:tien )?(?:phai )?thanh toan|tong tien phai tra|grand total|amount due|total payable|total amount'),
 )
 LABEL = re.compile(r'(?<!\w)(?:' + '|'.join('(?P<' + key + '>' + pattern + ')' for key, pattern in LABELS) + r')(?!\w)')
+
+
+def _financial_label_text(text):
+    """Remove a parenthetical translation only when it repeats the label."""
+    plain = re.sub(r'\bsub\s*[-\u00ad]\s*total\b', 'subtotal', folded(text))
+
+    def remove_alias(match):
+        alias = LABEL.fullmatch(match[1].strip())
+        preceding = list(LABEL.finditer(plain[:match.start()].rstrip()))
+        if alias and preceding and preceding[-1].lastgroup == alias.lastgroup and not plain[preceding[-1].end():match.start()].strip():
+            return ''
+        return match[0]
+
+    return re.sub(r'\(([^()]*)\)', remove_alias, plain)
+
+
 PAGE_FINANCIAL_SUMMARY = re.compile(
     r'\b(?:page\s+(?:sub\s*total|subtotal|total)|(?:sub\s*total|subtotal|total)\s+(?:for\s+)?(?:this\s+)?page|'
     r'(?:cong|tong)(?:\s+cong)?(?:\s+tien)?(?:\s+hang)?\s+(?:cua\s+)?trang|'
@@ -403,7 +420,7 @@ def _source_pages(raw_text, evidence):
             for n, text in enumerate(parts)]
 
 
-def observe(raw_text, parse_money, evidence=None):
+def observe(raw_text, parse_money, evidence=None, *, link_next_line=True):
     """Keep labelled literals, rates, scope and page positions in private JSON."""
     evidence = evidence or {}
     pages = _source_pages(raw_text, evidence)
@@ -427,11 +444,27 @@ def observe(raw_text, parse_money, evidence=None):
         else:
             aliases = {}
         def role_text(i, line):
-            plain = folded(line)
+            plain = _financial_label_text(line)
             return re.sub(*aliases[i], plain, count=1) if i in aliases else plain
         related_lines = reference_line_indices(lines)
-        payable_lines = [n for n, line in enumerate(lines) if any(m.lastgroup == 'payable'
-            and parse_money(role_text(n, line)[m.end():].strip(' :;|=')) is not None for m in LABEL.finditer(role_text(n, line)))]
+
+        def label_values(n, plain):
+            matches = list(LABEL.finditer(plain))
+            for index, match in enumerate(matches):
+                fragment = plain[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(plain)]
+                tail = fragment.strip(' :;|=')
+                following = None
+                if (link_next_line and not tail and index == len(matches) - 1 and ':' in fragment
+                        and n + 1 < len(lines) and n + 1 not in related_lines):
+                    literal = lines[n + 1].strip()
+                    if (match.lastgroup == 'vat_rate' and re.fullmatch(r'\d{1,3}(?:[.,]\d+)?\s*%', literal)
+                            or match.lastgroup != 'vat_rate' and parse_money(literal) is not None):
+                        tail, following = literal, literal
+                yield match, tail, following, ':' in fragment
+
+        payable_lines = [n for n, line in enumerate(lines) if n not in related_lines and any(
+            match.lastgroup == 'payable' and parse_money(tail) is not None
+            for match, tail, _, _ in label_values(n, role_text(n, line)))]
         last_subtotal = None
         tax_columns = None
         tax_section = None
@@ -443,7 +476,7 @@ def observe(raw_text, parse_money, evidence=None):
             header = {}
             for column, cell in enumerate(cells):
                 for role, pattern in LABELS:
-                    if role in ('vat_rate', 'taxable_base', 'subtotal', 'vat') and re.fullmatch(pattern, folded(cell)):
+                    if role in ('vat_rate', 'taxable_base', 'subtotal', 'vat') and re.fullmatch(pattern, _financial_label_text(cell).strip()):
                         header['taxable_base' if role == 'subtotal' else role] = column
             if {'vat_rate', 'taxable_base', 'vat'}.issubset(header) and len(set(header.values())) == len(header):
                 tax_columns = header
@@ -458,11 +491,9 @@ def observe(raw_text, parse_money, evidence=None):
                                    'section': tax_section, 'raw_text': line})
                     continue
                 tax_columns = None
-            matches = list(LABEL.finditer(plain))
             entries = []
-            for index, match in enumerate(matches):
+            for match, tail, following, explicit in label_values(n, plain):
                 role = match.lastgroup
-                tail = plain[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(plain)].strip(' :;|=')
                 rate = None
                 percentage = re.fullmatch(r'([+-]?\d+(?:[.,]\d+)?)\s*%', tail)
                 if role == 'vat_rate' and re.fullmatch(r'\d{1,3}(?:[.,]\d+)?\s*%?', tail):
@@ -488,6 +519,10 @@ def observe(raw_text, parse_money, evidence=None):
                 entry = {'role': role, 'value': str(value) if value is not None else None,
                          'rate': str(rate) if rate is not None else None, 'scope': scope,
                          'page': page, 'line': n, 'raw_text': line, 'source': 'recognized_text'}
+                if following is not None:
+                    entry['value_raw_text'] = following
+                if explicit:
+                    entry['explicit_label'] = True
                 if PAGE_FINANCIAL_SUMMARY.search(plain):
                     entry['scope'] = 'page'
                 observations.append(entry)
@@ -509,7 +544,21 @@ def observe(raw_text, parse_money, evidence=None):
             if len(grouped['taxable_base']) == len(grouped['vat']) == len(rates) == 1:
                 groups.append({'base': grouped['taxable_base'][0]['value'], 'tax': grouped['vat'][0]['value'],
                                'rate': rates[0], 'page': page, 'line': n, 'section': 'inline', 'raw_text': line})
-    # Layout observations are retained without adding them again to money sums.
+    # PDF summary boxes can supply a printed cell fragmented in the text layer.
+    # Do not add a second observation for a value already linked in that layer.
+    def observation_key(entry):
+        return tuple(entry.get(key) for key in ('page', 'role', 'scope', 'value', 'rate'))
+
+    observed = {observation_key(entry) for entry in observations}
+    for page in evidence.get('pages', []):
+        for entry in page.get('summary_layout_observations', []):
+            key = observation_key(entry)
+            if key not in observed:
+                observations.append(entry)
+                observed.add(key)
+        if not any(group['page'] == page.get('page') for group in groups):
+            groups.extend(page.get('summary_layout_tax_groups', []))
+    # Experimental layout observations are retained separately.
     extra = evidence.get('final_financial_observations', evidence.get('financial_adjustments', []))
     summary_pages = [entry['page'] for entry in observations if entry['role'] == 'payable'
                      and entry['scope'] != 'page' and entry['value'] is not None and type(entry['page']) is int]

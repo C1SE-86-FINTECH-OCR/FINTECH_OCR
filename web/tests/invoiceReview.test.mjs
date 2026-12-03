@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reviewDecimal,reviewMoney,reviewFieldState} from '../src/invoiceReview.js';
 
+test('Added rows do not mark blank cells as corrected', () => {
+  const data = { extraction_review: { edited_fields: ['items[1]'] } };
+  assert.equal(reviewFieldState(data, 'items[1].unit', '', null).label, 'Chưa có dữ liệu');
+  assert.equal(reviewFieldState(data, 'items[1].amount', '0', '0').label, 'Đã chỉnh sửa');
+});
+
 test('Review preserves exact money, zero and null without floating point conversion',()=>{
  assert.equal(reviewDecimal('90071992547409.91'),'90071992547409.91');
  assert.equal(reviewMoney('20000000.01'),'20.000.000,01 đ');

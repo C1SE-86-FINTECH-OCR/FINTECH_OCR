@@ -273,7 +273,7 @@ def hybrid(sandbox_engine, runtime, tmp_path, monkeypatch):
             client.close()
 
     def proposal(invoice, **kwargs):
-        body = {'extraction_run_id': invoice.run_id, 'fields': [FIELD], **kwargs}
+        body = {'extraction_run_id': invoice.run_id, 'fields': [FIELD], 'image_transfer_confirmed': True, **kwargs}
         return request('POST', invoice.url + '/vision-proposals', json=body)
 
     return SimpleNamespace(**vars(rt), engine=db_engine, transport=transport, grants=grants,

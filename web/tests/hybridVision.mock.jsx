@@ -7,7 +7,7 @@ import '../src/mobile.css';
 const fixtureUrl = '/tests/hybridVision.mock.html';
 const prefix = '/__hybrid_api';
 const scenarios = {
-  available: 'Có thể yêu cầu', disabled: 'Tính năng tắt', image_not_approved: 'Ảnh chưa được phê duyệt',
+  available: 'Có thể yêu cầu', review_missing: 'Kiểm tra toàn ảnh · OCR thiếu dòng', attestation: 'Xác nhận quyền chia sẻ', disabled: 'Tính năng tắt', image_not_approved: 'Ảnh chưa được phê duyệt',
   quota: 'Hết quota', timeout: 'Timeout', network: 'Lỗi kết nối',
 };
 const scenario = new URLSearchParams(location.search).get('scenario') || 'available';
@@ -94,6 +94,7 @@ async function start() {
       </nav>
       <Routes>
         <Route path="/invoices/901" element={<Detail />} />
+        <Route path="/invoices" element={<h2>Danh sách hóa đơn mẫu</h2>} />
         <Route path="/upload" element={<UploadPage />} />
       </Routes>
     </main>
