@@ -574,17 +574,44 @@ def _reserve_project(db, settings, now):
 
 def _response(attempt, *, reused=False):
     public = ('version', 'status', 'reason', 'extraction_run_id', 'model', 'fields', 'proposal',
-              'request_key', 'revision', 'mode', 'origin', 'http_status')
+              'request_key', 'revision', 'mode', 'origin', 'http_status', 'transport_stage',
+              'stage', 'attempt_number', 'retry_count', 'fallback_status')
     return {**{key: attempt[key] for key in public if key in attempt}, 'reused': reused}
 
 
-def _retryable_review(attempt):
-    return (attempt.get('mode') == 'review' and attempt.get('status') == 'failed'
-            and (attempt.get('http_status') == 503 or attempt.get('reason') == 'timeout'
-                 or (attempt.get('reason') == 'out_of_scope' and attempt.get('http_status') is None
-                     and attempt.get('origin') == 'upload' and attempt.get('fields') == [_UPLOAD_REVIEW_KEY]
-                     and attempt.get('review_validator_version') is None
-                     and 'review_scope_diagnostics' not in attempt)))
+def _temporary_vision_failure(outcome):
+    if (outcome.get('http_status') in (400, 401, 403, 429)
+            or outcome.get('reason') in ('provider_invalid_request', 'rate_limit')
+            or outcome.get('status') != 'failed'):
+        return False
+    return (outcome.get('http_status') == 503 or outcome.get('reason') == 'timeout'
+            or (outcome.get('reason') in ('provider_error', 'provider_network_error')
+                and outcome.get('http_status') is None
+                and outcome.get('transport_stage') == 'response_stream'))
+
+
+def _retryable_review_chain(attempts, latest):
+    if latest.get('mode') != 'review' or latest.get('status') != 'failed':
+        return False
+    chain = [latest]
+    parent_key = latest.get('retry_of')
+    while parent_key and len(chain) <= 4:
+        parent = attempts.get(parent_key)
+        if parent is None:
+            break
+        chain.append(parent)
+        parent_key = parent.get('retry_of')
+    if any(entry.get('origin') == 'retry' for entry in chain):
+        return False
+    if latest.get('reason') == 'out_of_scope' and latest.get('http_status') is None:
+        return (latest.get('origin') == 'upload' and latest.get('fields') == [_UPLOAD_REVIEW_KEY]
+                and latest.get('review_validator_version') is None
+                and 'review_scope_diagnostics' not in latest)
+    if (latest.get('http_status') in (400, 401, 403, 429)
+            or latest.get('reason') in ('provider_invalid_request', 'provider_access_denied', 'rate_limit')
+            or not _temporary_vision_failure(latest)):
+        return False
+    return any(_temporary_vision_failure(entry) for entry in chain)
 
 
 def _await_project_slot(db, prepare, settings, check_slot=None):
@@ -615,7 +642,8 @@ def _await_project_slot(db, prepare, settings, check_slot=None):
 
 
 def request_invoice_vision(db, request, *, settings, storage_root, load_invoice, user_id, get_revision=None,
-                           automatic=False, on_dispatch=None, on_validation=None, retry_of=None, fallback_of=None):
+                           automatic=False, on_dispatch=None, on_validation=None, retry_of=None, fallback_of=None,
+                           manual_retry_chain=False):
     review = request.mode == 'review'
     retry_parent = request.retry_request_key
     if retry_parent and (automatic or not review):
@@ -666,11 +694,11 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
         prior = attempts.get(key)
         if prior:
             # Replay the last recorded step of this chain without dispatching.
-            for _ in range(2):
+            for _ in range(4):
                 child = next((entry for entry in attempts.values()
                               if entry.get('retry_of') == prior.get('request_key')
                               and entry.get('request_key') != prior.get('request_key')
-                              and (entry.get('stage') == 'model_fallback'
+                              and (entry.get('stage') in ('primary_retry', 'model_fallback')
                                    or entry.get('origin') == 'upload' and automatic)), None)
                 if child is None:
                     break
@@ -683,7 +711,7 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
             attempts = _attempts(run)
             latest_key = max((entry for entry in attempts if attempts[entry].get('revision') == revision),
                              key=lambda entry: attempts[entry]['reserved_at'], default=None)
-            if latest_key != retry_parent or not _retryable_review(attempts[latest_key]):
+            if latest_key != retry_parent or not _retryable_review_chain(attempts, attempts[latest_key]):
                 raise HTTPException(409, 'vision_retry_not_available')
         return (run, revision, key, digest), None
 
@@ -708,7 +736,8 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
     attempt = {'version': 1, 'status': 'in_progress', 'reserved_at': now.isoformat(),
                'extraction_run_id': request.extraction_run_id, 'model': model,
                'prompt_version': VISION_CELL_PROMPT_VERSION, 'fields': fields, 'requested_by': user_id,
-               'source_sha256': digest,
+               'source_sha256': digest, 'attempt_number': attempt_number,
+               'retry_count': attempt_number - 1,
                'request_key': key, 'revision': revision}
     if review:
         attempt['review_validator_version'] = _REVIEW_VALIDATOR_VERSION
@@ -726,9 +755,11 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
     if automatic:
         attempt['origin'] = 'upload'
     if retry_of:
-        attempt['retry_of'] = retry_of
+        attempt.update(retry_of=retry_of, stage='primary_retry')
     if retry_parent:
         attempt.update(origin='retry', retry_of=retry_parent)
+    elif manual_retry_chain:
+        attempt['origin'] = 'retry'
     if fallback_of:
         attempt.update(stage='model_fallback', retry_of=fallback_of)
     _save_attempt(run, key, attempt)
@@ -754,17 +785,18 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
     if fallback_of:
         scope['model'] = model
     if on_dispatch:
-        on_dispatch()
+        on_dispatch(attempt)
     if review:
         snapshot = ({'xml_issues': (original.get('_ocr') or {}).get('xml_review', {}).get('issues', [])}
                     if ext == 'xml' else _review_snapshot(original))
-        if automatic or retry_parent:
+        if automatic or retry_parent or manual_retry_chain:
             snapshot['compare_existing'] = True
         outcome = compare_invoice_image(settings, data, ext, review=snapshot, **scope)
         if outcome.get('status') == 'completed' and on_validation:
             on_validation()
         if ext != 'xml':
-            outcome = _validate_review(outcome, snapshot, compare_existing=bool(automatic or retry_parent))
+            outcome = _validate_review(outcome, snapshot,
+                                       compare_existing=bool(automatic or retry_parent or manual_retry_chain))
         elif outcome.get('status') == 'completed':
             outcome['proposal'] = {'cells': [], 'new_rows': [], 'xml_checks': outcome['proposal']['checks']}
         if outcome.get('status') == 'completed':
@@ -778,22 +810,20 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
     cooldown = outcome.get('cooldown_seconds')
     if cooldown:
         finished['cooldown_until'] = (datetime.now(timezone.utc) + timedelta(seconds=cooldown)).isoformat()
-    _save_attempt(run, key, finished)
-    db.commit()
-    result = _response(finished)
     # Retry only within the original upload, with another durable reservation.
     # A long provider cooldown leaves the invoice immediately available locally.
-    primary_retry = (automatic and not retry_of and not fallback_of and outcome.get('http_status') != 400
-            and outcome.get('reason') != 'provider_invalid_request'
-            and (outcome.get('http_status') == 503 or outcome.get('reason') == 'timeout' or cooldown)
-            and (cooldown or 1) <= 3)
-    select_fallback = (automatic and retry_of and not fallback_of and fallback_enabled
-                       and (outcome.get('http_status') == 503 or outcome.get('reason') == 'timeout')
-                       and outcome.get('reason') not in ('provider_invalid_request', 'rate_limit')
-                       and outcome.get('http_status') not in (400, 429))
+    retry_chain_active = automatic or bool(retry_parent) or manual_retry_chain
+    temporary_failure = _temporary_vision_failure(outcome)
+    primary_retry = retry_chain_active and not retry_of and not fallback_of and temporary_failure
+    select_fallback = (retry_chain_active and retry_of and not fallback_of and fallback_enabled
+                       and temporary_failure)
     fallback_status = ('attempted' if fallback_of else 'selected' if select_fallback else
                        'disabled' if not fallback_enabled else 'manual_request' if not automatic else
                        'awaiting_primary_retry' if primary_retry else 'not_selected')
+    finished['fallback_status'] = fallback_status
+    _save_attempt(run, key, finished)
+    db.commit()
+    result = _response(finished)
     _vision_logger.log(
         logging.WARNING if outcome.get('status') == 'failed' else logging.INFO,
         'vision_outcome model=%s attempt=%d retry_count=%d transport_stage=%s http_status=%s status=%s reason=%s fallback=%s',
@@ -801,16 +831,24 @@ def request_invoice_vision(db, request, *, settings, storage_root, load_invoice,
         outcome.get('http_status'), outcome.get('status'), outcome.get('reason'), fallback_status,
     )
     if primary_retry:
-        sleep(cooldown or 1)
-        return request_invoice_vision(db, request, settings=settings, storage_root=storage_root,
+        sleep(1)
+        continuation = request.model_copy(update={'retry_request_key': None}) if retry_parent else request
+        return request_invoice_vision(db, continuation, settings=settings, storage_root=storage_root,
                                       load_invoice=load_invoice, user_id=user_id, get_revision=get_revision,
-                                      automatic=True, on_dispatch=on_dispatch, on_validation=on_validation,
-                                      retry_of=key)
+                                      automatic=automatic, on_dispatch=on_dispatch, on_validation=on_validation,
+                                      retry_of=key, manual_retry_chain=manual_retry_chain or bool(retry_parent))
     if select_fallback:
-        return request_invoice_vision(db, request, settings=settings, storage_root=storage_root,
-                                      load_invoice=load_invoice, user_id=user_id, get_revision=get_revision,
-                                      automatic=True, on_dispatch=on_dispatch, on_validation=on_validation,
-                                      fallback_of=key)
+        continuation = request.model_copy(update={'retry_request_key': None}) if retry_parent else request
+        fallback_result = request_invoice_vision(db, continuation, settings=settings, storage_root=storage_root,
+                                                 load_invoice=load_invoice, user_id=user_id,
+                                                 get_revision=get_revision, automatic=automatic,
+                                                 on_dispatch=on_dispatch, on_validation=on_validation,
+                                                 fallback_of=key,
+                                                 manual_retry_chain=manual_retry_chain or bool(retry_parent))
+        if fallback_result.get('status') == 'deferred':
+            return {**fallback_result, 'model': fallback_model, 'stage': 'model_fallback',
+                    'fallback_status': 'blocked'}
+        return fallback_result
     return result
 
 
@@ -883,14 +921,15 @@ def vision_detail(db, invoice, run, rows, *, editable, settings, storage_root):
             status = 'stale'
     attempts = [attempt for attempt in _attempts(run).values() if attempt.get('revision') == revision]
     latest = max(attempts, key=lambda attempt: attempt['reserved_at'], default=None)
+    attempts_by_key = _attempts(run)
     if latest and latest['status'] == 'in_progress' and datetime.fromisoformat(
             latest['reserved_at']) < datetime.now(timezone.utc) - timedelta(minutes=1):
         latest = {**latest, 'status': 'deferred', 'reason': 'dispatch_unconfirmed'}
     latest_status = review_status if latest and latest.get('mode') == 'review' else status
     public_latest = _response(latest) if latest and latest_status == 'available' else None
     if public_latest is not None:
-        public_latest.pop('model', None)
-        public_latest['can_retry'] = bool(editable and vision_uses_system_policy(settings) and _retryable_review(latest))
+        public_latest['can_retry'] = bool(editable and vision_uses_system_policy(settings)
+                                          and _retryable_review_chain(attempts_by_key, latest))
     attestation = {'sharing_terms_version': VISION_SHARING_TERMS_VERSION} if vision_uses_attestation(settings) else {}
     if file_type in VISION_DOCUMENT_SCOPES:
         attestation['sharing_scope'] = VISION_DOCUMENT_SCOPES[file_type]

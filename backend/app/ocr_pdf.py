@@ -61,6 +61,65 @@ def _item_text(text):
                              or _PAGE_NUMBER.fullmatch(parser._plain(line))))
 
 
+def _extract_pdf_grid_items(page, line_offset=0):
+    """Extract rows from a ruled PDF table using PyMuPDF's cell geometry."""
+    try:
+        tables = page.find_tables().tables
+    except (AttributeError, RuntimeError, ValueError):
+        return []
+    result = []
+    for table in tables:
+        matrix = table.extract()
+        if not matrix:
+            continue
+        header_end = None
+        columns = {}
+        for end in range(1, min(len(matrix), 4) + 1):
+            joined = []
+            for index in range(max(map(len, matrix[:end]))):
+                joined.append(' '.join(str(row[index] or '') for row in matrix[:end] if index < len(row)))
+            normalized = [' '.join(parser._plain(value).split()) for value in joined]
+            mapped = {}
+            for index, value in enumerate(normalized):
+                if not value:
+                    continue
+                if any(term in value for term in ('ten hang', 'description', 'product')):
+                    mapped['description'] = index
+                elif any(term in value for term in ('don vi', 'dvt', 'unit')) and 'unit price' not in value:
+                    mapped['unit'] = index
+                elif any(term in value for term in ('so luong', 'quantity', 'qty')) or value.strip() in ('sl', 'so'):
+                    mapped['quantity'] = index
+                elif 'don gia' in value or 'unit price' in value:
+                    mapped['unit_price'] = index
+                elif (value.strip() in ('thanh tien', 'amount', 'invoice total')
+                      or value.strip().startswith('thanh tien ')) and 'sau thue' not in value:
+                    mapped['amount'] = index
+            if 'description' in mapped and 'amount' in mapped:
+                columns, header_end = mapped, end
+                break
+        if header_end is None:
+            continue
+        for row in matrix[header_end:]:
+            def value(key):
+                index = columns.get(key)
+                return str(row[index] or '').strip() if index is not None and index < len(row) else ''
+            description = ' '.join(value('description').split()).strip(' |_:;=—-.')
+            plain_description = parser._plain(description)
+            if (not description or not any(char.isalpha() for char in plain_description)
+                    or _PAGE_SUMMARY.search(plain_description)
+                    or re.match(r'^(?:stt|no|tong|cong tien|thanh tien|vat|thue|hang hoa khuyen mai)', plain_description)):
+                continue
+            amount = parser._decimal_money(value('amount'))
+            quantity = parser._spatial_quantity(value('quantity'))
+            unit_price = parser._decimal_money(value('unit_price'))
+            unit = value('unit').strip(' |_:;=—-.') or None
+            if amount is None and quantity is None and unit_price is None and unit is None:
+                continue
+            result.append({'line_no': line_offset + len(result) + 1, 'description': description[:2000],
+                           'unit': unit, 'quantity': quantity, 'unit_price': unit_price, 'amount': amount})
+    return result
+
+
 def _apply_summary_tax(fields, page, findings):
     """Resolve printed summary fields, keeping text/layout disagreements empty."""
     raw = page['raw_text']
@@ -300,6 +359,8 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                          page=index + 1, text_limit=MAX_DOCUMENT_CHARACTERS)
                 record.update(raw_text=text, status='completed')
                 if include_items:
+                    ruled_table_detected = False
+                    ruled_table_columns = None
                     layout_allowed = monotonic() - started < MAX_DOCUMENT_SECONDS
                     if not layout_allowed:
                         stopped = True
@@ -319,6 +380,15 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                                     page_items = reader(table_words)
                                     if page_items:
                                         break
+                            if not page_items:
+                                page_items = _extract_pdf_grid_items(page, len(items))
+                            try:
+                                ruled_tables = [table for table in page.find_tables().tables
+                                                if len(table.rows) >= 2 and len(table.columns) >= 3]
+                                ruled_table_detected = bool(ruled_tables)
+                                ruled_table_columns = max((len(table.columns) for table in ruled_tables), default=None)
+                            except (AttributeError, RuntimeError, ValueError):
+                                ruled_table_detected = False
                         else:
                             if prepared is None:
                                 if page.rect.width * page.rect.height * 4 > 30_000_000:
@@ -349,7 +419,8 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                         reader = getattr(parser, 'descriptive_adjustment_items', None)
                         if reader:
                             page_items = reader(text)
-                    if not page_items and any(_has_item_header(line) for line in text.splitlines()):
+                    if not page_items and (ruled_table_detected
+                                           or any(_has_item_header(line) for line in text.splitlines())):
                         record['status'] = 'partial'
                         note('PAGE_TABLE_ROWS_UNRESOLVED',
                              f'Trang {index + 1} có tiêu đề bảng nhưng chưa đọc được dòng hàng; không ghép dữ liệu từ trang khác.',
@@ -404,6 +475,10 @@ def extract_pdf(data, *, include_items=True, page_texts=None):
                 row = {**item, 'line_no': len(items) + 1, 'page': index + 1}
                 record['line_numbers'].append(row['line_no'])
                 items.append(row)
+            if ruled_table_detected and not page_items:
+                note('PDF_TABLE_ROWS_UNRESOLVED',
+                     'Phát hiện bảng có đường kẻ nhưng chưa trích xuất được dòng hàng; cần đối chiếu hoặc nhập thủ công.',
+                     page=index + 1, detected_columns=ruled_table_columns)
             pages.append(record)
             if stopped:
                 break

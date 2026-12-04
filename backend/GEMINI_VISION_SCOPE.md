@@ -94,7 +94,7 @@ Màn chi tiết hiển thị báo cáo và cho phép chọn đề xuất ảnh/P
 ## Quota dùng chung
 
 Để bật model dự phòng cho Upload, đặt `GEMINI_VISION_MODEL=gemini-3.1-flash-lite` và
-`GEMINI_VISION_FALLBACK_MODEL=gemini-3.8-flash`. Đặt cả
+`GEMINI_VISION_FALLBACK_MODEL=gemini-3.5-flash-lite`. Đặt cả
 `GEMINI_VISION_FALLBACK_REQUESTS_PER_MINUTE` và `GEMINI_VISION_FALLBACK_REQUESTS_PER_DAY`
 lớn hơn 0, theo quota Free Tier của model dự phòng trong Google AI Studio, rồi khởi động lại Backend.
 Model dự phòng dùng cùng project, API key, quyền gửi ảnh và ledger. Nó chỉ chạy sau khi model chính

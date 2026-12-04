@@ -235,6 +235,37 @@ def test_synthetic_pdf_header_preserves_identifiers_totals_and_five_items():
     assert len(addresses['buyer_address']['lines']) == 3
 
 
+def test_ruled_pdf_table_extracts_paid_and_promotional_rows_without_inference():
+    import fitz
+    from app.ocr_pdf import _extract_pdf_grid_items
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=600, height=500)
+        x_edges = [30, 250, 320, 380, 470, 570]
+        y_edges = [40, 80, 120, 160, 200]
+        headers = ['Description', 'Unit', 'Quantity', 'Unit price', 'Amount']
+        rows = [
+            ['Sample oil 1', 'BOTTLE', '2', '100.000', '200.000'],
+            ['Promotional goods', 'BOTTLE', '1', '', ''],
+            ['Sample oil 2', 'BOTTLE', '3', '50.000', '150.000'],
+        ]
+        for y in y_edges:
+            page.draw_line((x_edges[0], y), (x_edges[-1], y))
+        for x in x_edges:
+            page.draw_line((x, y_edges[0]), (x, y_edges[-1]))
+        for row_index, row in enumerate([headers, *rows]):
+            y = y_edges[row_index] + 25
+            for column, value in enumerate(row):
+                page.insert_text((x_edges[column] + 5, y), value, fontsize=9)
+        result = _extract_pdf_grid_items(page)
+
+    assert len(result) == 3
+    assert result[0]['description'] == 'Sample oil 1'
+    assert result[0]['amount'] == Decimal('200000')
+    assert result[1] == {'line_no': 2, 'description': 'Promotional goods', 'unit': 'BOTTLE',
+                         'quantity': Decimal('1'), 'unit_price': None, 'amount': None}
+    assert result[2]['amount'] == Decimal('150000')
+
 def test_reference_header_values_are_excluded_even_when_bilingual_or_wrapped():
     raw = ("HÓA ĐƠN ĐIỀU CHỈNH\nSố (No.): 000721\n"
            "Hóa đơn gốc:\nSố (No.):\n999999\n"

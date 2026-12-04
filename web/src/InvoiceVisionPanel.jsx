@@ -53,10 +53,12 @@ export default function InvoiceVisionPanel({ data, targets, busy, canEdit, selec
         setIgnored([]);
         setRetryResult(result);
       } else {
-        setRetryMessage(visionStatusMessage(result.status, result.reason, result.http_status));
+        setRetryMessage(visionStatusMessage(result.status, result.reason, result.http_status, false,
+          result.fallback_status));
       }
     } catch (error) {
-      setRetryMessage(visionStatusMessage('failed', error.code === 'network_error' ? 'network' : error.message, error.status));
+      setRetryMessage(visionStatusMessage('failed', error.code === 'network_error' ? 'network' : error.message,
+        error.status));
     } finally {
       retryLock.current = false;
       setRetrying(false);
@@ -68,8 +70,18 @@ export default function InvoiceVisionPanel({ data, targets, busy, canEdit, selec
   return <section className="panel invoice-vision-panel" aria-labelledby="invoice-vision-title">
     <h3 id="invoice-vision-title">Kiểm tra dữ liệu và đề xuất</h3>
     <p role="status">{retrying ? 'Đang thử lại AI…'
-      : retryMessage || (response ? visionStatusMessage(response.status, response.reason, response.http_status, !retryResult)
+      : retryMessage || (response ? visionStatusMessage(response.status, response.reason, response.http_status,
+        !retryResult, response.fallback_status)
         : 'XML đã được kiểm tra bằng parser cục bộ.')}</p>
+    {response?.status === 'in_progress' && response.stage === 'primary_retry'
+      && <p>Gemini 3.1 Flash-Lite đang thử lại sau lỗi tạm thời.</p>}
+    {response?.stage === 'model_fallback' && response.status === 'in_progress'
+      && <p>Gemini 3.1 chưa xử lý được. Đang chuyển lượt này sang Gemini 3.5 Flash-Lite.</p>}
+    {response?.status === 'completed' && response.model === 'gemini-3.5-flash-lite'
+      && <p>Gemini 3.5 Flash-Lite đã hoàn tất đề xuất dự phòng. Hãy kiểm tra từng trường trước khi áp dụng.</p>}
+    {response?.status === 'completed' && response.mode === 'review'
+      && !cells.length && !newRows.length
+      && <p>AI đã xử lý xong nhưng chưa có đề xuất đủ bằng chứng. Hãy kiểm tra chứng từ thủ công.</p>}
     {xml?.signature === 'present_unverified' && <p>Phát hiện chữ ký điện tử. Chữ ký chưa được xác minh.</p>}
     {xml?.issues?.length > 0 && <ul>{xml.issues.map(issue => <li key={issue}>{xmlIssueLabels[issue]}</li>)}</ul>}
     {response?.proposal?.xml_checks?.length > 0 && <p>Gemini đã xem xét {response.proposal.xml_checks.length} mã kiểm tra XML. Dữ liệu XML giữ nguyên.</p>}

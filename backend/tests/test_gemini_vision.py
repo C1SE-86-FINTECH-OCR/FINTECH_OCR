@@ -65,7 +65,7 @@ def test_vision_sends_only_approved_image_and_preserves_literals(comparison):
     assert result['proposal']['items'][0]['amount']['value'] == '1.234,50'
     kwargs = generate.call_args.kwargs
     assert kwargs['model'] == 'gemini-3.1-flash-lite'
-    assert kwargs['timeout_seconds'] == 10
+    assert kwargs['timeout_seconds'] == 20
     assert kwargs['options'].retry_options.attempts == 1
     assert kwargs['config'].response_mime_type == 'application/json'
     parts = kwargs['contents'][0].parts
@@ -368,6 +368,7 @@ def test_source_scoped_vision_requires_matching_bytes_and_writable_audit(vision_
 @pytest.mark.parametrize('review,model', [
     (False, 'gemini-3.1-flash-lite'), (True, 'gemini-3.1-flash-lite'), (True, 'gemini-3.8-flash'),
     (True, 'gemini-2.5-flash-lite'),
+    (True, 'gemini-3.5-flash-lite'),
 ])
 def test_vision_serializes_documented_schema_over_real_sdk(monkeypatch, review, model):
     from google import genai
@@ -441,14 +442,15 @@ def test_vision_serializes_documented_schema_over_real_sdk(monkeypatch, review, 
         event = {'candidates': [{'index': 0, 'finishReason': 'STOP', 'content': {
             'role': 'model', 'parts': [{'text': json.dumps(proposal)}],
         }}]}
-        return httpx.Response(200, headers={'Content-Type': 'text/event-stream'},
+        return httpx.Response(200, headers={'Content-Type': 'text/event-stream',
+                                            'X-Goog-Request-Id': 'synthetic-request-601'},
                               text=f'data: {json.dumps(event)}\n\n')
 
     real_client = genai.Client
 
     def offline_client(**kwargs):
         options = kwargs['http_options']
-        assert options.timeout == 10000 and options.retry_options.attempts == 1
+        assert options.timeout == 20000 and options.retry_options.attempts == 1
         def transport(request):
             if use_legacy_schema:
                 payload = json.loads(request.content)
@@ -459,7 +461,11 @@ def test_vision_serializes_documented_schema_over_real_sdk(monkeypatch, review, 
                 ]
                 request = httpx.Request(request.method, request.url, json=payload)
             return respond(request)
-        options.httpx_client = httpx.Client(transport=httpx.MockTransport(transport), trust_env=False)
+        client_args = options.client_args or {}
+        options.httpx_client = httpx.Client(
+            transport=httpx.MockTransport(transport), trust_env=False,
+            event_hooks=client_args.get('event_hooks'),
+        )
         return real_client(**kwargs)
 
     monkeypatch.setattr(genai, 'Client', offline_client)
@@ -476,10 +482,46 @@ def test_vision_serializes_documented_schema_over_real_sdk(monkeypatch, review, 
         assert seen == ['POST']
         seen.clear()
         use_legacy_schema = False
-    response = ocr_llm._request_vision(settings, png, 'image/png', **options)
+    trace = {'operation': 'vision', 'timestamp': '2026-12-04T10:00:00.000+00:00',
+             '_diagnostic_started_monotonic': ocr_llm.monotonic(), 'transport_stage': 'before_dispatch'}
+    trace_token = ocr_llm._gemini_transport_trace.set(trace)
+    try:
+        response = ocr_llm._request_vision(settings, png, 'image/png', **options)
+    finally:
+        ocr_llm._gemini_transport_trace.reset(trace_token)
     schema = ocr_llm.VisionReviewProposal if review else ocr_llm.VisionCellsProposal
     assert schema.model_validate_json(response, strict=True).model_dump() == proposal
     assert seen == ['POST']
+    assert trace['client_init_ms'] >= 0
+    assert trace['request_to_headers_ms'] >= 0
+    assert trace['first_chunk_wait_ms'] >= 0
+    assert trace['response_stream_ms'] >= 0
+    assert trace['response_completed'] is True
+    assert trace['request_id'] == 'synthetic-request-601'
+
+
+def test_vision_timeout_log_contains_only_safe_timing_and_provider_diagnostics(comparison, monkeypatch, caplog):
+    settings, data, _, _, _ = comparison
+    image_hash = sha256(data).hexdigest()
+    marker = 'PRIVATE_SYNTHETIC_PROMPT_MARKER'
+
+    def timeout(*_args, **_kwargs):
+        trace = ocr_llm._gemini_transport_trace.get()
+        trace.update(client_init_ms=3, first_chunk_wait_ms=20000, total_ms=20000,
+                     dispatch_attempted=True, transport_stage='response_stream')
+        raise httpx.ReadTimeout(marker)
+
+    monkeypatch.setattr(ocr_llm, '_request_vision', timeout)
+    with caplog.at_level('WARNING', logger='app.gemini_vision'):
+        result = ocr_llm.compare_invoice_image(settings, data, 'png')
+
+    assert result['status'] == 'failed' and result['reason'] == 'timeout'
+    assert 'model=gemini-3.1-flash-lite' in caplog.text
+    assert 'client_init_ms=3' in caplog.text and 'first_chunk_wait_ms=20000' in caplog.text
+    assert 'transport_stage=response_stream' in caplog.text and 'exception_type=ReadTimeout' in caplog.text
+    assert 'http_status=-' in caplog.text and 'api_status=-' in caplog.text
+    assert marker not in caplog.text and image_hash not in caplog.text
+    assert 'mock-key' not in caplog.text and 'PRIVATE_SYNTHETIC' not in caplog.text
 
 
 def test_review_pydantic_keeps_state_enum_and_array_limit():

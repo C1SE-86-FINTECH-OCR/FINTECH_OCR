@@ -226,7 +226,7 @@ def test_upload_automatically_reviews_with_system_policy(api_env, monkeypatch, s
         assert request.mode == 'review' and not request.image_transfer_confirmed and request.sharing_terms_version is None
         assert kwargs['automatic']
         assert kwargs['load_invoice']().total_amount == Decimal('100')
-        kwargs['on_dispatch']()
+        kwargs['on_dispatch']({'stage': 'primary'})
         assert main._upload_progress_file(users['employee1@phase2.test'], progress).read_text() == 'ai'
         events.append('ai')
         return {'status': provider_status, 'reason': {503: 'provider_error', 429: 'rate_limit'}.get(http_status),

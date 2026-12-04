@@ -60,6 +60,60 @@ def _safe_http_error(exc):
     return result
 
 
+def _safe_provider_request_id(headers):
+    """Keep only a bounded opaque request identifier from Google response headers."""
+    if headers is None:
+        return None
+    for name in ('x-goog-request-id', 'x-google-request-id', 'x-request-id', 'request-id'):
+        try:
+            value = headers.get(name)
+        except (AttributeError, TypeError):
+            return None
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', value.strip()):
+            return value.strip()
+    return None
+
+
+def _elapsed_ms(start, end):
+    if start is None or end is None:
+        return None
+    return max(0, round((end - start) * 1000))
+
+
+def _log_vision_transport(trace, model, *, exception_type=None, http_status=None, api_status=None):
+    """Emit timing/transport metadata only; never include request content or exception text."""
+    if not isinstance(trace, dict) or trace.get('operation') != 'vision':
+        return
+    safe_model = model if isinstance(model, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,100}', model) else 'unrecognized'
+    safe_stage = trace.get('transport_stage', 'unknown')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', str(safe_stage)):
+        safe_stage = 'unknown'
+    safe_exception = exception_type or 'none'
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', str(safe_exception)):
+        safe_exception = 'unknown'
+    safe_api_status = api_status if isinstance(api_status, str) and re.fullmatch(
+        r'[A-Z0-9_]{1,80}', api_status) else '-'
+    request_id = trace.get('request_id')
+    if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', request_id):
+        request_id = '-'
+    timestamp = trace.get('timestamp')
+    if not isinstance(timestamp, str):
+        timestamp = datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+    _vision_logger.log(
+        logging.WARNING if safe_exception != 'none' else logging.INFO,
+        'vision_transport timestamp=%s model=%s client_init_ms=%s request_to_headers_ms=%s '
+        'first_chunk_wait_ms=%s response_stream_ms=%s total_ms=%s transport_stage=%s '
+        'exception_type=%s http_status=%s api_status=%s request_id=%s '
+        'dispatch_attempted=%s response_received=%s response_completed=%s',
+        timestamp, safe_model, trace.get('client_init_ms', '-'), trace.get('request_to_headers_ms', '-'),
+        trace.get('first_chunk_wait_ms', '-'), trace.get('response_stream_ms', '-'),
+        trace.get('total_ms', '-'), safe_stage, safe_exception,
+        http_status if isinstance(http_status, int) and 400 <= http_status <= 599 or http_status == 200 else '-',
+        safe_api_status, request_id, bool(trace.get('dispatch_attempted')),
+        bool(trace.get('response_received')), bool(trace.get('response_completed')),
+    )
+
+
 def safe_llm_diagnostics(value):
     """The only LLM fields suitable for operational logs/public diagnostics."""
     value = value if isinstance(value, dict) else {}
@@ -444,16 +498,70 @@ class GeminiProvider:
     def _generate_json(*, client_factory, types, api_key, model, contents, config, options, timeout_seconds):
         client, stream = None, None
         deadline = monotonic() + timeout_seconds
+        trace = _gemini_transport_trace.get()
+        is_vision = isinstance(trace, dict) and trace.get('operation') == 'vision'
+        headers_received = None
+        first_chunk_received = None
+
+        if is_vision:
+            trace.setdefault('timestamp', datetime.now(timezone.utc).isoformat(timespec='milliseconds'))
+            trace['_request_started_monotonic'] = None
+            trace['_headers_received_monotonic'] = None
+            trace['_first_chunk_monotonic'] = None
+
+            def on_request(_request):
+                now = monotonic()
+                trace['_request_started_monotonic'] = now
+                trace['dispatch_attempted'] = True
+
+            def on_response(response):
+                nonlocal headers_received
+                headers_received = monotonic()
+                trace['_headers_received_monotonic'] = headers_received
+                trace['http_status'] = response.status_code
+                trace['response_received'] = True
+                request_id = _safe_provider_request_id(response.headers)
+                if request_id:
+                    trace['request_id'] = request_id
+                request_at = trace.get('_request_started_monotonic')
+                if request_at is not None:
+                    trace['request_to_headers_ms'] = _elapsed_ms(request_at, headers_received)
+
+            client_args = dict(getattr(options, 'client_args', None) or {})
+            event_hooks = dict(client_args.get('event_hooks') or {})
+            event_hooks['request'] = [*event_hooks.get('request', []), on_request]
+            event_hooks['response'] = [*event_hooks.get('response', []), on_response]
+            client_args['event_hooks'] = event_hooks
+            options = options.model_copy(update={'client_args': client_args})
         try:
             # Explicit key/backend/endpoint prevent SDK environment autodetection
             # from choosing GOOGLE_API_KEY, Vertex AI or an alternate base URL.
             _transport_step('client_creation')
-            client = client_factory(api_key=api_key.get_secret_value().strip(), vertexai=False, http_options=options)
+            client_init_started = monotonic()
+            try:
+                client = client_factory(api_key=api_key.get_secret_value().strip(), vertexai=False,
+                                        http_options=options)
+            finally:
+                if is_vision:
+                    trace['client_init_ms'] = _elapsed_ms(client_init_started, monotonic())
             _transport_step('api_dispatch', dispatch_attempted=True)
+            stream_setup_started = monotonic()
             stream = client.models.generate_content_stream(model=model, contents=contents, config=config)
+            if is_vision:
+                trace['stream_setup_ms'] = _elapsed_ms(stream_setup_started, monotonic())
             _transport_step('api_stream')
             parts, size, completed = [], 0, False
             for chunk in stream:
+                chunk_at = monotonic()
+                if is_vision and first_chunk_received is None:
+                    first_chunk_received = chunk_at
+                    trace['_first_chunk_monotonic'] = chunk_at
+                    wait_from = headers_received or trace.get('_request_started_monotonic') or stream_setup_started
+                    trace['first_chunk_wait_ms'] = _elapsed_ms(wait_from, chunk_at)
+                    request_id = _safe_provider_request_id(
+                        getattr(getattr(chunk, 'sdk_http_response', None), 'headers', None))
+                    if request_id:
+                        trace['request_id'] = request_id
                 _transport_step('response_stream', response_received=True)
                 if monotonic() > deadline:
                     raise TimeoutError('Gemini response exceeded allowed time')
@@ -486,7 +594,32 @@ class GeminiProvider:
             if not completed or not response.strip():
                 raise GeminiResponseError('empty_or_incomplete_response')
             _transport_step('response_complete', response_completed=True)
+            if is_vision:
+                finished_at = monotonic()
+                trace['response_stream_ms'] = _elapsed_ms(first_chunk_received, finished_at)
+                trace['total_ms'] = _elapsed_ms(trace.get('_diagnostic_started_monotonic'), finished_at)
+                trace['http_status'] = trace.get('http_status', 200)
+                trace['response_received'] = True
+                trace['response_completed'] = True
             return response
+        except Exception as exc:
+            if is_vision:
+                failed_at = monotonic()
+                if first_chunk_received is None:
+                    wait_from = headers_received or trace.get('_request_started_monotonic')
+                    if wait_from is not None:
+                        trace['first_chunk_wait_ms'] = _elapsed_ms(wait_from, failed_at)
+                elif trace.get('response_stream_ms') is None:
+                    trace['response_stream_ms'] = _elapsed_ms(first_chunk_received, failed_at)
+                diagnostic = _safe_http_error(exc)
+                trace.update(diagnostic)
+                request_id = _safe_provider_request_id(
+                    getattr(getattr(exc, 'response', None), 'headers', None))
+                if request_id:
+                    trace['request_id'] = request_id
+                trace['exception_type'] = type(exc).__name__
+                trace['total_ms'] = _elapsed_ms(trace.get('_diagnostic_started_monotonic'), failed_at)
+            raise
         finally:
             # Cleanup must neither log sensitive exceptions nor mask OCR fallback.
             if stream is not None:
@@ -517,11 +650,15 @@ def _invalid_number(value):
 
 
 _VISION_MODEL = 'gemini-3.1-flash-lite'
-_VISION_MODELS = frozenset({_VISION_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash-lite'})
+_VISION_MODELS = frozenset({_VISION_MODEL, 'gemini-3.8-flash', 'gemini-2.5-flash-lite',
+                           'gemini-3.5-flash-lite'})
 VISION_CELL_PROMPT_VERSION = 1
 _VISION_IMAGE_LIMIT = 4 * 1024 * 1024
 _VISION_PIXEL_LIMIT = 16_000_000
-_VISION_TIMEOUT = 10
+# A streamed image review exceeded the former 10-second local deadline. Keep a
+# bounded per-attempt limit that leaves the primary + retry + fallback chain
+# near the existing 60-second retry budget instead of timing out prematurely.
+_VISION_TIMEOUT = 20
 _VISION_GATE = _GeminiRequestGate()
 _VISION_FORMATS = {'jpg': ('JPEG', 'image/jpeg'), 'png': ('PNG', 'image/png')}
 _VISION_DOCUMENT_MIMES = {'pdf': 'application/pdf', 'xml': 'text/plain'}
@@ -778,7 +915,12 @@ def compare_invoice_image(settings, data, ext, *, targets=None, scope_context=No
 
     provider = _provider.provider if _provider is not None else None
     gate = provider._request_gate if isinstance(provider, GeminiProvider) else _VISION_GATE
-    trace = {'transport_stage': 'before_dispatch'}
+    trace = {
+        'operation': 'vision',
+        'timestamp': datetime.now(timezone.utc).isoformat(timespec='milliseconds'),
+        '_diagnostic_started_monotonic': monotonic(),
+        'transport_stage': 'before_dispatch',
+    }
     trace_token = _gemini_transport_trace.set(trace)
     try:
         with gate.slot(settings.gemini_rate_limit_cooldown_seconds):
@@ -797,6 +939,9 @@ def compare_invoice_image(settings, data, ext, *, targets=None, scope_context=No
                 target_options['source_hints'] = {field: source_hints[field] for field in targets or ()
                                                   if field in source_hints}
             response = _request_vision(settings, data, mime_type, **target_options, **model_option)
+            _log_vision_transport(trace, model or settings.gemini_vision_model,
+                                  http_status=trace.get('http_status', 200),
+                                  api_status=trace.get('api_status'))
         try:
             schema = VisionPDFReviewProposal if ext == 'pdf' else VisionXMLReviewProposal if ext == 'xml' else (
                 VisionReviewProposal if review is not None else (
@@ -857,11 +1002,11 @@ def compare_invoice_image(settings, data, ext, *, targets=None, scope_context=No
         stage = trace['transport_stage']
         diagnostic.update(error_type=type(exc).__name__,
                           transport_stage='response_stream' if stage == 'api_stream' else stage)
-        _vision_logger.warning(
-            'vision_failure model=%s reason=%s error_type=%s transport_stage=%s http_status=%s api_status=%s stream_chunk_seen=%s',
-            model or settings.gemini_vision_model, reason, diagnostic['error_type'], diagnostic['transport_stage'],
-            diagnostic.get('http_status'), diagnostic.get('api_status'), bool(trace.get('response_received')),
-        )
+        trace['transport_stage'] = diagnostic['transport_stage']
+        _log_vision_transport(trace, model or settings.gemini_vision_model,
+                              exception_type=type(exc).__name__,
+                              http_status=diagnostic.get('http_status', trace.get('http_status')),
+                              api_status=diagnostic.get('api_status', trace.get('api_status')))
         return {'status': 'failed', 'reason': reason, **diagnostic}
     finally:
         _gemini_transport_trace.reset(trace_token)
