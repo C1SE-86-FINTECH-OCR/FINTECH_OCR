@@ -24,6 +24,19 @@ test('Legacy out-of-scope review can retry only when explicitly allowed by the b
   assert.equal(canRetryVision(review, { ...failure, can_retry: true }, false), false);
 });
 
+test('statusless response-stream failure can use the backend retry decision; nonretryable latest attempt cannot', () => {
+  const review = { ...view, review_status: 'available' };
+  const base = { ...response, mode: 'review', status: 'failed', reason: 'provider_error',
+    transport_stage: 'response_stream', can_retry: true };
+  assert.equal(canRetryVision(review, base, true), true);
+  assert.equal(canRetryVision(review, { ...base, can_retry: false }, true), false);
+  assert.equal(canRetryVision(review, { ...base, http_status: 429, can_retry: false }, true), false);
+  assert.equal(visionStatusMessage('failed', 'provider_error', null, false, 'attempted'),
+    'Gemini chính và model dự phòng đều thất bại. Kết quả OCR được giữ nguyên để kiểm tra thủ công.');
+  assert.equal(visionStatusMessage('deferred', 'rate_limit', null, false, 'blocked'),
+    'Gemini dự phòng chưa chạy do giới hạn quota. Kết quả OCR được giữ nguyên; vui lòng kiểm tra thủ công.');
+});
+
 test('Only eligible item text cells are available to an employee with edit access', () => {
   assert.deepEqual(visionTargets(data, employee, true), [target]);
   assert.deepEqual(visionTargets({ ...data, vision_assistance: { ...view, targets: [] } }, employee, true), []);

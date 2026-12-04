@@ -10,6 +10,9 @@ test('Vision messages distinguish provider errors, local-only uploads and comple
     [{ status: 'unavailable', reason: 'no_sharing_consent' }, 'Chỉ xử lý bằng OCR cục bộ.'],
     [{ status: 'unavailable', reason: 'unsupported_format' }, 'Định dạng này hiện chỉ xử lý bằng OCR cục bộ.'],
     [{ status: 'completed' }, 'Gemini đã hoàn tất đối chiếu hóa đơn.'],
+    [{ status: 'completed', model: 'gemini-3.5-flash-lite' }, 'Gemini 3.5 Flash-Lite đã hoàn tất đối chiếu dự phòng hóa đơn.'],
+    [{ status: 'failed', fallback_status: 'attempted' }, 'Gemini chính và model dự phòng đều thất bại. Kết quả OCR được giữ nguyên để kiểm tra thủ công.'],
+    [{ status: 'deferred', fallback_status: 'blocked' }, 'Gemini dự phòng chưa chạy do giới hạn quota. Kết quả OCR được giữ nguyên; vui lòng kiểm tra thủ công.'],
     [{ reason: 'xml_no_issues' }, 'XML đã qua kiểm tra cục bộ. Không cần AI đối chiếu.'],
     [{ reason: 'pdf_transfer_disabled' }, 'Cấu hình chưa cho phép gửi PDF gốc tới Gemini.'],
     [{ reason: 'vision_admin_policy_unavailable' }, 'Không đọc được chính sách phê duyệt hoặc chính sách không hợp lệ.'],
@@ -60,6 +63,12 @@ test('maps queue stages to ready, measured upload, and server processing states'
   assert.equal(uploadQueueStageState(processing, 'upload'), 'complete');
   assert.equal(uploadQueueStageState(processing, 'ocr'), 'pending');
   assert.equal(uploadQueueStageState(processing, 'validation'), 'pending');
+
+  for (const phase of ['ai', 'ai_retry', 'ai_fallback']) {
+    const activeAi = { status: 'uploading', phase };
+    assert.equal(uploadQueueStageState(activeAi, 'ai'), 'active');
+    assert.equal(uploadQueueStageState(activeAi, 'ocr'), 'complete');
+  }
 });
 
 test('marks returned completion and validation failures without claiming AI progress', () => {

@@ -526,7 +526,8 @@ def test_review_rejects_out_of_scope_cells_without_losing_independent_evidence(p
     else:
         assert result['status'] == 'failed' and result['reason'] == 'out_of_scope'
         assert 'proposal' not in result
-        assert not vision._retryable_review({**result, 'mode': 'review'})
+        failed_attempt = {**result, 'mode': 'review', 'request_key': 'failed-out-of-scope'}
+        assert not vision._retryable_review_chain({failed_attempt['request_key']: failed_attempt}, failed_attempt)
     assert snapshot == {'items': [], 'fields': {}}
 
 
@@ -613,6 +614,7 @@ def test_automatic_review_retry_reserves_another_slot(request_fixture, monkeypat
 @pytest.mark.parametrize('outcomes,usage,expected', [
     (['ok'], (0, 0), ['primary']),
     ([503, 503, 'ok'], (0, 0), ['primary', 'primary', 'gemini-3.8-flash']),
+    ([503, 'stream_error', 'ok'], (0, 0), ['primary', 'primary', 'gemini-3.5-flash-lite']),
     (['timeout', 'timeout', 503], (0, 0), ['primary', 'primary', 'gemini-3.8-flash']),
     ([400], (0, 0), ['primary']),
     ([503, 400], (0, 0), ['primary', 'primary']),
@@ -620,7 +622,8 @@ def test_automatic_review_retry_reserves_another_slot(request_fixture, monkeypat
     ([503, 503], (2, 0), ['primary', 'primary']),
     ([503, 503], None, ['primary', 'primary']),
 ])
-@pytest.mark.parametrize('fallback_model', ['gemini-3.8-flash', 'gemini-2.5-flash-lite'])
+@pytest.mark.parametrize('fallback_model', ['gemini-3.8-flash', 'gemini-2.5-flash-lite',
+                                            'gemini-3.5-flash-lite'])
 def test_automatic_multimodel_transport_and_replay(request_fixture, monkeypatch, caplog, outcomes, usage, expected,
                                                  fallback_model):
     _, db, run, invoice, _, reserve = request_fixture
@@ -636,25 +639,33 @@ def test_automatic_multimodel_transport_and_replay(request_fixture, monkeypatch,
             return {'status': 'completed', 'proposal': {'cells': []}}
         if value == 'timeout':
             return {'status': 'failed', 'reason': 'timeout'}
+        if value == 'stream_error':
+            return {'status': 'failed', 'reason': 'provider_error', 'transport_stage': 'response_stream'}
         return {'status': 'failed', 'http_status': value, 'reason': 'rate_limit' if value == 429 else 'provider_error',
-                **({'cooldown_seconds': 60} if value == 429 else {})}
+                **({'cooldown_seconds': 1} if value == 429 else {})}
     transport = Mock(side_effect=list(map(outcome, outcomes)))
     monkeypatch.setattr(vision, 'compare_invoice_image', transport)
     monkeypatch.setattr(vision, 'sleep', Mock())
+    dispatch_stages = []
     def call():
         return vision.request_invoice_vision(db, body, settings=SimpleNamespace(
             gemini_vision_enabled=True, gemini_enabled=False, gemini_vision_model='primary',
             gemini_vision_fallback_model=fallback_model, gemini_vision_fallback_requests_per_minute=2,
             gemini_vision_fallback_requests_per_day=5),
             storage_root=None, load_invoice=lambda: invoice, user_id=1, get_revision=lambda *_: revision,
-            automatic=True)
+            automatic=True, on_dispatch=lambda attempt: dispatch_stages.append(attempt.get('stage', 'primary')))
     with caplog.at_level('INFO', logger='app.gemini_vision'):
         first = call()
     blocked = usage is None or usage[0] >= 2
     assert call()['reused']
-    expected_models = [fallback_model if model == 'gemini-3.8-flash' else model for model in expected]
+    expected_models = [fallback_model if model in ('gemini-3.8-flash', 'gemini-2.5-flash-lite',
+                                                   'gemini-3.5-flash-lite') else model
+                       for model in expected]
     assert [entry.kwargs.get('model', 'primary') for entry in transport.call_args_list] == expected_models
     assert len(vision._attempts(run)) == len(expected)
+    expected_stages = ['primary', *(['primary_retry'] if len(expected) >= 2 else []),
+                       *(['model_fallback'] if len(expected) == 3 else [])]
+    assert dispatch_stages == expected_stages
     assert reserve.call_count == len(expected) + int(blocked)
     assert first['status'] == ('deferred' if blocked else 'completed' if outcomes[-1] == 'ok' else 'failed')
     if len(expected) == 3:
@@ -664,13 +675,92 @@ def test_automatic_multimodel_transport_and_replay(request_fixture, monkeypatch,
         assert 'fallback=attempted' in caplog.text
     if blocked:
         assert 'fallback=blocked' in caplog.text
+        if outcomes[:2] == [503, 503]:
+            assert first['fallback_status'] == 'blocked' and first['stage'] == 'model_fallback'
     assert 'Test item' not in caplog.text and invoice.source_file.checksum_sha256 not in caplog.text
 
 
+def test_retry_chain_finds_transient_parent_and_limits_manual_retry_to_once():
+    original = {'request_key': 'original', 'mode': 'review', 'status': 'failed',
+                'http_status': 503, 'origin': 'upload'}
+    retry = {'request_key': 'retry', 'retry_of': 'original', 'mode': 'review',
+             'status': 'failed', 'reason': 'provider_error', 'transport_stage': 'response_stream',
+             'origin': 'upload'}
+    fallback = {'request_key': 'fallback', 'retry_of': 'retry', 'mode': 'review',
+                'status': 'failed', 'reason': 'provider_error', 'transport_stage': 'response_stream',
+                'origin': 'upload'}
+    attempts = {entry['request_key']: entry for entry in (original, retry, fallback)}
+    assert vision._retryable_review_chain(attempts, fallback)
+
+    final_quota = {**fallback, 'request_key': 'final-quota', 'http_status': 429, 'reason': 'rate_limit'}
+    attempts[final_quota['request_key']] = final_quota
+    assert not vision._retryable_review_chain(attempts, final_quota)
+
+    manual = {**fallback, 'request_key': 'manual', 'origin': 'retry', 'retry_of': 'fallback'}
+    attempts[manual['request_key']] = manual
+    assert not vision._retryable_review_chain(attempts, manual)
+
+
+def test_manual_retry_runs_one_primary_retry_then_fallback_and_replay_returns_final_result(request_fixture,
+                                                                                          monkeypatch):
+    _, db, run, invoice, _, reserve = request_fixture
+    db.scalar.return_value = None
+    db.execute.return_value.one.return_value = (0, 0)
+    original_fields = deepcopy(run.extracted_json['items'])
+    parent = 'b' * 64
+    revision = 'a' * 64
+    vision._save_attempt(run, parent, {
+        'request_key': parent, 'mode': 'review', 'status': 'failed', 'http_status': 503,
+        'origin': 'upload', 'revision': revision,
+        'reserved_at': datetime.now(timezone.utc).isoformat(),
+    })
+    outcomes = [
+        {'status': 'failed', 'reason': 'provider_error', 'transport_stage': 'response_stream'},
+        {'status': 'failed', 'http_status': 503, 'reason': 'provider_error'},
+        {'status': 'completed', 'proposal': {'cells': []}},
+    ]
+    dispatch = Mock(side_effect=outcomes)
+    monkeypatch.setattr(vision, 'compare_invoice_image', dispatch)
+    monkeypatch.setattr(vision, 'sleep', Mock())
+    request = vision.InvoiceVisionRequest(extraction_run_id=run.id, mode='review', revision=revision,
+                                          retry_request_key=parent, image_transfer_confirmed=True)
+    settings = SimpleNamespace(
+        gemini_vision_enabled=True, gemini_enabled=False, gemini_vision_model='gemini-3.1-flash-lite',
+        gemini_vision_fallback_model='gemini-3.5-flash-lite',
+        gemini_vision_fallback_requests_per_minute=2, gemini_vision_fallback_requests_per_day=5,
+    )
+
+    def call():
+        return vision.request_invoice_vision(
+            db, request, settings=settings, storage_root=None, load_invoice=lambda: invoice,
+            user_id=1, get_revision=lambda *_: revision,
+        )
+
+    result, replay = call(), call()
+    assert result['status'] == replay['status'] == 'completed'
+    assert result['model'] == replay['model'] == 'gemini-3.5-flash-lite'
+    assert replay['reused'] is True
+    assert dispatch.call_count == reserve.call_count == 3
+    assert len(vision._attempts(run)) == 4
+    assert run.extracted_json['items'] == original_fields
+    assert not vision._retryable_review_chain(vision._attempts(run), replay)
+
+
+@pytest.mark.parametrize('outcome', [
+    {'status': 'failed', 'http_status': 400, 'reason': 'provider_error'},
+    {'status': 'failed', 'http_status': 401, 'reason': 'provider_error'},
+    {'status': 'failed', 'http_status': 403, 'reason': 'provider_error'},
+    {'status': 'failed', 'http_status': 429, 'reason': 'rate_limit'},
+    {'status': 'failed', 'reason': 'provider_error', 'transport_stage': 'client_creation'},
+])
+def test_nontransient_or_configuration_failures_do_not_retry_or_fallback(outcome):
+    assert not vision._temporary_vision_failure(outcome)
+
+
 @pytest.mark.parametrize('status', [429, 503])
-def test_vision_response_exposes_http_status_without_transport_details(status):
+def test_vision_response_exposes_safe_http_and_transport_diagnostics(status):
     result = vision._response({'status': 'failed', 'http_status': status, 'transport_stage': 'response_stream'})
-    assert result == {'status': 'failed', 'http_status': status, 'reused': False}
+    assert result == {'status': 'failed', 'http_status': status, 'transport_stage': 'response_stream', 'reused': False}
 
 
 @pytest.mark.parametrize('details,allowed', [

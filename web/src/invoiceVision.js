@@ -91,7 +91,11 @@ export function canSaveVisionSelection(selection, view, form, data) {
   return view?.status === 'available' && selection.revision === view.revision && sameVisionRows(form, data);
 }
 
-export function visionStatusMessage(status, reason, httpStatus, previous = false) {
+export function visionStatusMessage(status, reason, httpStatus, previous = false, fallbackStatus = null) {
+  if (status === 'failed' && fallbackStatus === 'attempted')
+    return 'Gemini chính và model dự phòng đều thất bại. Kết quả OCR được giữ nguyên để kiểm tra thủ công.';
+  if (status === 'deferred' && fallbackStatus === 'blocked')
+    return 'Gemini dự phòng chưa chạy do giới hạn quota. Kết quả OCR được giữ nguyên; vui lòng kiểm tra thủ công.';
   if (status === 'failed' && httpStatus === 503) return 'Google Gemini tạm thời không phản hồi. Bạn vẫn có thể kiểm tra kết quả OCR.';
   if (reason === 'no_readable_proposal') return 'AI chưa đọc được giá trị có đủ bằng chứng.';
   if (status === 'processing' || status === 'in_progress' || reason === 'request_in_progress') return 'Đang xử lý yêu cầu đọc lại.';
@@ -127,5 +131,6 @@ export function canRetryVision(view, attempt, canEdit) {
     && attempt.status === 'failed' && Boolean(attempt.request_key) && attempt.revision === view.revision
     && attempt.extraction_run_id === view.extraction_run_id
     && (attempt.http_status === 503 || attempt.reason === 'timeout'
-      || (attempt.reason === 'out_of_scope' && attempt.can_retry === true));
+      || (attempt.reason === 'out_of_scope' && attempt.can_retry === true)
+      || attempt.can_retry === true);
 }

@@ -1401,13 +1401,20 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
                 revision = lambda invoice, current: vision_revision(invoice, current, vision_rows(db, invoice_id))
                 request = InvoiceVisionRequest(extraction_run_id=run.id, revision=revision(i, run),
                                                mode='review')
+                def report_vision_dispatch(attempt):
+                    stage = attempt.get('stage')
+                    report('ai_retry' if stage == 'primary_retry' else
+                           'ai_fallback' if stage == 'model_fallback' else 'ai')
                 return request_invoice_vision(db, request, settings=settings, storage_root=storage_dir(),
                                               load_invoice=load_invoice, user_id=actor_id, get_revision=revision,
-                                              automatic=True, on_dispatch=lambda: report('ai'),
+                                              automatic=True, on_dispatch=report_vision_dispatch,
                                               on_validation=lambda: report('validation'))
             try:
                 result = await run_in_threadpool(review)
-                ai = {'status': result['status'], 'reason': result.get('reason')}
+                ai = {key: result[key] for key in (
+                    'status', 'reason', 'model', 'stage', 'attempt_number', 'retry_count', 'fallback_status',
+                    'transport_stage',
+                ) if key in result}
                 if result.get('http_status') in (429, 503):
                     ai['http_status'] = result['http_status']
             except HTTPException as error:
@@ -1574,11 +1581,17 @@ def submit_invoice(invoice_id:int,db:Session=Depends(db_session),user=Depends(re
     if i.approval_status not in ('draft','rejected'):fail('Chỉ được gửi hóa đơn đang nháp hoặc đã bị từ chối')
     if i.validation_status=='error':fail('Hóa đơn đang lỗi xử lý; cần kiểm tra trước khi gửi')
     if i.total_amount is None or i.total_amount<0:fail('Cần tổng thanh toán hợp lệ trước khi gửi phê duyệt')
+    source=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id)
+                     .order_by(ExtractionRun.id.desc()).limit(1))
+    metadata=(source.extracted_json or {}).get('_ocr',{}) if source else {}
+    if any(finding.get('code') == 'PDF_TABLE_ROWS_UNRESOLVED'
+           for finding in metadata.get('findings', [])):
+        line_count=db.scalar(select(func.count(InvoiceItem.id)).where(InvoiceItem.invoice_id==i.id)) or 0
+        if not line_count:
+            fail('PDF có bảng hàng hóa nhưng chưa trích xuất được dòng nào. Hãy kiểm tra và nhập các dòng hàng trước khi gửi duyệt.')
     if i.document_type=='einvoice' and any(not getattr(i,key) for key in ('invoice_number','invoice_date','seller_tax_code')):
         fail('Cần số hóa đơn, ngày lập và MST người bán trước khi gửi phê duyệt')
     if i.document_type=='einvoice':
-        source=db.scalar(select(ExtractionRun).where(ExtractionRun.invoice_id==i.id).order_by(ExtractionRun.id.desc()).limit(1))
-        metadata=(source.extracted_json or {}).get('_ocr',{}) if source else {}
         required_checks=validate(i,tax_context=metadata.get('tax_identity'))
         if any(not passed and code in ('INV-NO','DATE','TAX-CODE','TOTAL') for code,passed,_ in required_checks):
             fail('Thông tin bắt buộc của hóa đơn chưa hợp lệ; cần kiểm tra trước khi gửi')

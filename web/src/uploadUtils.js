@@ -77,8 +77,14 @@ export function uploadVisionMessage(vision) {
   if (vision?.reason === 'document_sharing_disabled' || vision?.reason === 'vision_document_scope_required')
     return 'Chưa được phép chia sẻ định dạng này. Kết quả cục bộ vẫn dùng được.';
   if (vision?.reason === 'manual_review_required') return 'Cần kiểm tra chứng từ thủ công.';
+  if (vision?.fallback_status === 'blocked')
+    return 'Gemini dự phòng chưa chạy do giới hạn quota. Kết quả OCR được giữ nguyên; vui lòng kiểm tra thủ công.';
+  if (vision?.fallback_status === 'attempted' && vision?.status === 'failed')
+    return 'Gemini chính và model dự phòng đều thất bại. Kết quả OCR được giữ nguyên để kiểm tra thủ công.';
   if (['pdf_coverage_unconfirmed', 'invalid_pdf_or_page_limit'].includes(vision?.reason))
     return 'Chưa xác nhận được đầy đủ số trang PDF. Vui lòng kiểm tra thủ công.';
+  if (vision?.status === 'completed' && vision.model === 'gemini-3.5-flash-lite')
+    return 'Gemini 3.5 Flash-Lite đã hoàn tất đối chiếu dự phòng hóa đơn.';
   if (vision?.status === 'completed') return 'Gemini đã hoàn tất đối chiếu hóa đơn.';
   if (vision?.http_status === 503) return 'Google Gemini tạm thời không phản hồi. OCR đã hoàn tất, vui lòng kiểm tra dữ liệu.';
   if (vision?.http_status === 429 || vision?.reason === 'rate_limit') return 'Gemini đang đạt giới hạn lượt xử lý. Vui lòng kiểm tra kết quả OCR.';
@@ -94,8 +100,9 @@ export function uploadQueueStageState(item, stageId) {
   const extractionFailed = uploadExtractionFailed(invoice);
   const storageFailed = invoice?.ocr?.reason === 'storage_mapping_failed';
   const isXml = invoice?.source_type === 'xml' || /\.xml$/i.test(item.file?.name || '');
-  if (item.status === 'uploading' && ['ocr', 'ai', 'validation'].includes(item.phase)) {
-    if (stageId === item.phase) return 'active';
+  const aiPhase = ['ai', 'ai_retry', 'ai_fallback'].includes(item.phase);
+  if (item.status === 'uploading' && (['ocr', 'validation'].includes(item.phase) || aiPhase)) {
+    if (stageId === item.phase || stageId === 'ai' && aiPhase) return 'active';
     if (stageId === 'upload' || stageId === 'ocr' && item.phase !== 'ocr') return 'complete';
     return 'pending';
   }

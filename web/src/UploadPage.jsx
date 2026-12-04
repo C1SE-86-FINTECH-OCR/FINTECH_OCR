@@ -54,7 +54,7 @@ function uploadInvoiceFile(file, { onProgress, onUploaded, onStage }) {
     async function poll() {
       try {
         const { stage } = await api(`/invoices/upload-progress/${progressId}`, { signal: polling.signal });
-        if (!polling.signal.aborted && ['ocr', 'ai', 'validation'].includes(stage)) onStage(stage);
+        if (!polling.signal.aborted && ['ocr', 'ai', 'ai_retry', 'ai_fallback', 'validation'].includes(stage)) onStage(stage);
       } catch { /* The upload response remains authoritative if polling is unavailable. */ }
       if (!polling.signal.aborted) setTimeout(poll, 350);
     }
@@ -116,7 +116,8 @@ function UploadQueueStepper({ item }) {
           : state === 'unknown' ? CircleHelp : queueStageIcons[stage.id];
       const visionMessage = stage.id === 'ai' && uploadVisionMessage(item.invoice?.upload_vision);
       const description = visionMessage || (state === 'complete' ? (stage.id === 'done' ? 'Đã kết thúc' : 'Xong')
-        : state === 'active' ? ({ upload: 'Đang tải lên', ocr: 'Đang OCR', ai: 'Đang xử lý AI',
+      : state === 'active' ? ({ upload: 'Đang tải lên', ocr: 'Đang OCR', ai: 'Đang xử lý AI',
+          ai_retry: 'AI đang thử lại', ai_fallback: 'Đang dùng model dự phòng',
           validation: 'Đang chuẩn bị kiểm tra' }[stage.id]) : state === 'review' ? 'Chờ kiểm tra'
           : state === 'failed' ? (stage.id === 'ai' ? 'AI không khả dụng' : 'Thất bại')
             : state === 'unavailable' ? (stage.id === 'ai' ? 'AI không khả dụng' : 'Bỏ qua') : state === 'unknown' ? 'Chưa xác định' : 'Chờ kết quả');
