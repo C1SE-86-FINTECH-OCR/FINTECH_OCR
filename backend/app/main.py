@@ -1139,12 +1139,18 @@ def invoice_risk_assessment(invoice_id:int,db:Session=Depends(db_session),user=D
 def invoice_file(invoice_id:int,db:Session=Depends(db_session),user=Depends(current_user)):
     i=invoice_allowed(db,user,invoice_id)
     p=(storage_dir()/i.source_file.storage_key).resolve()
+    if p.is_relative_to(storage_dir()) and not p.is_file():
+        from .cloudinary_storage import restore_from_cloudinary
+        restore_from_cloudinary(i.source_file.storage_key, p)
     if not p.is_relative_to(storage_dir()) or not p.is_file():fail('File gốc chưa có',404)
     return FileResponse(p,filename=i.source_file.original_filename,media_type=i.source_file.mime_type)
 @app.get('/api/v1/invoices/{invoice_id}/thumbnail')
 def invoice_thumbnail(invoice_id:int,db:Session=Depends(db_session),user=Depends(current_user)):
     i=invoice_allowed(db,user,invoice_id)
     root=storage_dir();p=(root/i.source_file.storage_key).resolve()
+    if p.is_relative_to(root) and not p.is_file():
+        from .cloudinary_storage import restore_from_cloudinary
+        restore_from_cloudinary(i.source_file.storage_key, p)
     if not p.is_relative_to(root) or not p.is_file():fail('File gá»‘c chÆ°a cÃ³',404)
     extension=Path(i.source_file.original_filename or p.name).suffix.lower()
     headers={'Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff'}
@@ -1240,6 +1246,8 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
     report('ocr')
     try:
         file_path.write_bytes(data)
+        from .cloudinary_storage import upload_to_cloudinary
+        upload_to_cloudinary(data, safe_name, filename)
         f=InvoiceFile(uploaded_by=user.id,original_filename=filename,file_type=ext,mime_type=mime[ext],file_size_bytes=len(data),storage_key=safe_name,checksum_sha256=hashlib.sha256(data).hexdigest())
         db.add(f);db.flush()
         i=Invoice(file_id=f.id,document_type='unknown',lookup_status='not_checked',validation_status='needs_review')
