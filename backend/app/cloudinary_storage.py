@@ -21,8 +21,7 @@ def upload_to_cloudinary(data: bytes, storage_key: str, filename: str) -> None:
     cloud, key, secret = cfg
     ts = str(int(time.time()))
     public_id = f'fintech_ocr/{storage_key}'
-    asset_folder = 'fintech_ocr'
-    sig_str = f'asset_folder={asset_folder}&public_id={public_id}&timestamp={ts}{secret}'
+    sig_str = f'public_id={public_id}&timestamp={ts}{secret}'
     signature = hashlib.sha1(sig_str.encode('utf-8')).hexdigest()
     url = f'https://api.cloudinary.com/v1_1/{cloud}/auto/upload'
     try:
@@ -31,7 +30,6 @@ def upload_to_cloudinary(data: bytes, storage_key: str, filename: str) -> None:
                 url,
                 data={
                     'api_key': key,
-                    'asset_folder': asset_folder,
                     'timestamp': ts,
                     'public_id': public_id,
                     'signature': signature,
