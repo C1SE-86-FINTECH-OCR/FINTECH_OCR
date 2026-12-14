@@ -427,7 +427,7 @@ def _audit_document_approval(settings, approval, invoice_id, mode, *, channel='t
                              file_type=None, user_id=None, organization_scope=False, sharing_scope=None):
     repository = Path(__file__).resolve().parents[2]
     root = Path(settings.gemini_policy_audit_dir).resolve()
-    if root.is_relative_to(repository) or any((parent / '.git').exists() for parent in (root, *root.parents)):
+    if (repository != Path('/') and root.is_relative_to(repository)) or any((parent / '.git').exists() for parent in (root, *root.parents)):
         return None, 'decision_store_unavailable'
     event_id = str(uuid4())
     record = {'event_id': event_id, 'user_id': approval.user_id if user_id is None else user_id,
