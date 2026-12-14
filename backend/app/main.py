@@ -1258,8 +1258,22 @@ async def upload_invoice(file:UploadFile=File(...),db:Session=Depends(db_session
         raw,method='', 'not-processed';err=None;ocr_metadata=None
         extracted, extracted_items = {}, []
         extraction_stage = 'ocr'
+        ocr_data = data
+        if ext in ('jpg', 'png'):
+            try:
+                import io
+                from PIL import Image, ImageOps
+                with Image.open(io.BytesIO(data)) as img:
+                    img = ImageOps.exif_transpose(img)
+                    if max(img.size) > 1600:
+                        img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        img.save(buf, format='PNG' if ext == 'png' else 'JPEG', quality=90)
+                        ocr_data = buf.getvalue()
+            except Exception:
+                ocr_data = data
         try:
-            result=await run_in_threadpool(extract_document,data,ext,pipeline=settings.effective_ocr_pipeline,
+            result=await run_in_threadpool(extract_document,ocr_data,ext,pipeline=settings.effective_ocr_pipeline,
                                            fallback=settings.ocr_hybrid_fallback,max_pages=settings.ocr_hybrid_max_pages,
                                            legacy_reader=text_from_file,development_preview=settings.ocr_local_preview_enabled,
                                            require_web_consent=True,allow_llm=False)
