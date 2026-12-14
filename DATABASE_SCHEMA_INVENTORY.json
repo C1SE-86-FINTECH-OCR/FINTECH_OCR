@@ -1,0 +1,3344 @@
+{
+  "title": "FINTECH OCR database schema inventory",
+  "scope": "Schema metadata only. No application rows were queried.",
+  "database_name": "fintech_ocr",
+  "postgresql_version": "17.12 (Debian 17.12-1.pgdg12+1)",
+  "schema": "public",
+  "live_table_count": 38,
+  "sqlalchemy_model_table_count": 34,
+  "model_tables_missing_from_live_database": [],
+  "live_tables_without_current_sqlalchemy_model": [
+    "travel_advance_events",
+    "travel_advances",
+    "travel_payment_evidence",
+    "travel_payments"
+  ],
+  "tables": {
+    "approval_sla_cycles": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "submission_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "policy_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "days",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "holidays",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "submitted_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "due_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "processed_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "outcome",
+          "type": "VARCHAR(20)",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "policy_id"
+          ],
+          "references_table": "approval_sla_policies",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "submission_id"
+          ],
+          "references_table": "invoice_approvals",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "submission_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "approval_sla_cycles_submission_id_key",
+          "columns": [
+            "submission_id"
+          ],
+          "unique": true
+        },
+        {
+          "name": "ix_approval_sla_cycles_due_at",
+          "columns": [
+            "due_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_approval_sla_cycles_invoice_id",
+          "columns": [
+            "invoice_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "approval_sla_notices": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "cycle_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "notification_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "cycle_id"
+          ],
+          "references_table": "approval_sla_cycles",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "notification_id"
+          ],
+          "references_table": "notifications",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "cycle_id",
+            "user_id",
+            "kind"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "approval_sla_notices_cycle_id_user_id_kind_key",
+          "columns": [
+            "cycle_id",
+            "user_id",
+            "kind"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "approval_sla_policies": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "days",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "holidays",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "audit_logs": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "action",
+          "type": "VARCHAR(100)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "entity_type",
+          "type": "VARCHAR(40)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "entity_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "chat_message_sources": {
+      "columns": [
+        {
+          "name": "message_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "message_id",
+        "invoice_id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "message_id"
+          ],
+          "references_table": "chat_messages",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "chat_messages": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "conversation_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "role",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "conversation_id"
+          ],
+          "references_table": "conversations",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_chat_messages_conversation_id_id",
+          "columns": [
+            "conversation_id",
+            "id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "chat_turns": {
+      "columns": [
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "request_id",
+          "type": "VARCHAR(36)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "conversation_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "answer_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "user_id",
+        "request_id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "answer_id"
+          ],
+          "references_table": "chat_messages",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "conversation_id"
+          ],
+          "references_table": "conversations",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_chat_turns_conversation_id",
+          "columns": [
+            "conversation_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "conversations": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_conversations_user_id_id",
+          "columns": [
+            "user_id",
+            "id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "direct_messages": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "sender_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "recipient_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "body",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "recipient_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "sender_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_direct_messages_recipient_id",
+          "columns": [
+            "recipient_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_direct_messages_sender_id",
+          "columns": [
+            "sender_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "expense_assignments": {
+      "columns": [
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "category",
+          "type": "VARCHAR(32)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "VARCHAR(1000)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "invoice_id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "expense_budgets": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "starts_on",
+          "type": "DATE",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "ends_on",
+          "type": "DATE",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "team",
+          "type": "VARCHAR(120)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "category",
+          "type": "VARCHAR(32)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "currency",
+          "type": "VARCHAR(3)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "thresholds",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [],
+      "unique_constraints": [
+        {
+          "columns": [
+            "starts_on",
+            "ends_on",
+            "team",
+            "category",
+            "currency"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_budget_scope",
+          "columns": [
+            "starts_on",
+            "ends_on",
+            "team",
+            "category",
+            "currency"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "extraction_runs": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(32)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "raw_text",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "extracted_json",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "confidence_score",
+          "type": "DOUBLE PRECISION",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "started_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "finance_history": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "entity_type",
+          "type": "VARCHAR(30)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "entity_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "payload",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_approvals": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "action_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "action",
+          "type": "VARCHAR(25)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "action_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_corrections": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "field_name",
+          "type": "VARCHAR(64)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "old_value",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "new_value",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "corrected_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "corrected_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "corrected_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_embeddings": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "embedding_model",
+          "type": "VARCHAR(100)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "vector_data",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_files": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "uploaded_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "original_filename",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "file_type",
+          "type": "VARCHAR(10)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "mime_type",
+          "type": "VARCHAR(100)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "file_size_bytes",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "storage_provider",
+          "type": "VARCHAR(30)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "storage_key",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checksum_sha256",
+          "type": "VARCHAR(64)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "uploaded_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "uploaded_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_invoice_files_uploaded_by",
+          "columns": [
+            "uploaded_by"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "invoice_flags": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "flag_type",
+          "type": "VARCHAR(30)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_items": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "line_no",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "unit",
+          "type": "VARCHAR(30)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "quantity",
+          "type": "NUMERIC(18, 3)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "unit_price",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_invoice_items_invoice_id",
+          "columns": [
+            "invoice_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "invoice_lookups": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checked_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "result",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "note",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "checked_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "checked_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "invoice_messages": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "sender_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "recipient_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "body",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "recipient_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "sender_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_invoice_messages_invoice_id",
+          "columns": [
+            "invoice_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "invoices": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "file_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "invoice_number",
+          "type": "VARCHAR(50)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "invoice_symbol",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "invoice_date",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "seller_name",
+          "type": "VARCHAR(255)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "seller_tax_code",
+          "type": "VARCHAR(25)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "buyer_name",
+          "type": "VARCHAR(255)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "buyer_tax_code",
+          "type": "VARCHAR(25)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "currency",
+          "type": "VARCHAR(3)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "subtotal",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "vat_rate",
+          "type": "NUMERIC(5, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "vat_amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "total_amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "confidence_score",
+          "type": "DOUBLE PRECISION",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "validation_status",
+          "type": "VARCHAR(20)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "approval_status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "lookup_status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "document_type",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "is_corrected",
+          "type": "BOOLEAN",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reviewed_by",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "reviewed_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "qr_url",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "file_id"
+          ],
+          "references_table": "invoice_files",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "reviewed_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "file_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "invoices_file_id_key",
+          "columns": [
+            "file_id"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "notifications": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "schedule_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "title",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "is_read",
+          "type": "BOOLEAN",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "travel_case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "schedule_id"
+          ],
+          "references_table": "schedules",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "travel_case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "user_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_notifications_travel_case_id",
+          "columns": [
+            "travel_case_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_notifications_user_id",
+          "columns": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "reports": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "requested_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "filters",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "filename",
+          "type": "VARCHAR(255)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "row_count",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "total_amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "artifact_data",
+          "type": "BYTEA",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "requested_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "revoked_tokens": {
+      "columns": [
+        {
+          "name": "jti",
+          "type": "VARCHAR(64)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "user_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "revoked_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "jti"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "user_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "schedules": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "title",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "destination",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "starts_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "ends_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "start_date",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "end_date",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "assigned_to",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "completed_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "notes",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "assigned_to"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "created_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "travel_advance_events": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "advance_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "action",
+          "type": "VARCHAR(40)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "details",
+          "type": "JSON",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "advance_id"
+          ],
+          "references_table": "travel_advances",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_travel_advance_events_advance_id",
+          "columns": [
+            "advance_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "travel_advances": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "request_id",
+          "type": "VARCHAR(36)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "employee_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "schedule_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "employee_name",
+          "type": "VARCHAR(150)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "employee_code",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "department",
+          "type": "VARCHAR(120)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "trip_title",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "starts_on",
+          "type": "DATE",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "ends_on",
+          "type": "DATE",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "notes",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "requested",
+          "type": "NUMERIC(18, 2)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "approved",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "disbursed",
+          "type": "NUMERIC(18, 2)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "disbursed_on",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "approved_by",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "disbursed_by",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(24)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "approved_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "disbursed_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "employee_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "schedule_id"
+          ],
+          "references_table": "schedules",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "employee_id",
+            "request_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_advances_employee_id",
+          "columns": [
+            "employee_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_travel_advances_schedule_id",
+          "columns": [
+            "schedule_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_travel_advances_status",
+          "columns": [
+            "status"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_advances_employee_id_request_id_key",
+          "columns": [
+            "employee_id",
+            "request_id"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "travel_cases": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "schedule_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "owner_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "schedule_snapshot",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "requested",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "approved",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "purpose",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "note",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "version",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "owner_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "schedule_id"
+          ],
+          "references_table": "schedules",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "schedule_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_cases_owner_id",
+          "columns": [
+            "owner_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_travel_cases_status",
+          "columns": [
+            "status"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_cases_schedule_id_key",
+          "columns": [
+            "schedule_id"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "travel_evidence": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "expense_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "transaction_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "filename",
+          "type": "VARCHAR(255)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "mime",
+          "type": "VARCHAR(80)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "data",
+          "type": "BYTEA",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "checksum",
+          "type": "VARCHAR(64)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "expense_id"
+          ],
+          "references_table": "travel_expenses",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "transaction_id"
+          ],
+          "references_table": "travel_transactions",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_travel_evidence_case_id",
+          "columns": [
+            "case_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "travel_expenses": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "description",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "category",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "occurred_on",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "quantity",
+          "type": "NUMERIC(18, 4)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "unit_price",
+          "type": "NUMERIC(18, 4)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "purpose",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "no_invoice_reason",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "invoice_snapshot",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "review_status",
+          "type": "VARCHAR(20)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "accepted",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "review_reason",
+          "type": "VARCHAR(2000)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "reviewed_by",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "deleted",
+          "type": "BOOLEAN",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "reviewed_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "invoice_id"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_expenses_case_id",
+          "columns": [
+            "case_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_expenses_invoice_id_key",
+          "columns": [
+            "invoice_id"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "travel_history": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "action",
+          "type": "VARCHAR(80)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "payload",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "event_key",
+          "type": "VARCHAR(120)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "event_key"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_history_case_id",
+          "columns": [
+            "case_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_history_event_key_key",
+          "columns": [
+            "event_key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "travel_payment_evidence": {
+      "columns": [
+        {
+          "name": "payment_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "filename",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "mime_type",
+          "type": "VARCHAR(30)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "content",
+          "type": "BYTEA",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "payment_id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "payment_id"
+          ],
+          "references_table": "travel_payments",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": []
+    },
+    "travel_payments": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "advance_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "VARCHAR(16)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "paid_on",
+          "type": "DATE",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(40)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "reference",
+          "type": "VARCHAR(120)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "evidence",
+          "type": "VARCHAR(500)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "notes",
+          "type": "TEXT",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "recorded_by",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "advance_id"
+          ],
+          "references_table": "travel_advances",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "recorded_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "kind",
+            "reference"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_payments_advance_id",
+          "columns": [
+            "advance_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_payments_kind_reference_key",
+          "columns": [
+            "kind",
+            "reference"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "travel_sla_cycles": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "policy_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "days",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "holidays",
+          "type": "JSON",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "submitted_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "due_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "processed_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "outcome",
+          "type": "VARCHAR(20)",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "policy_id"
+          ],
+          "references_table": "approval_sla_policies",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_travel_sla_cycles_case_id",
+          "columns": [
+            "case_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    "travel_transactions": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "case_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "VARCHAR(30)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC(18, 2)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "paid_on",
+          "type": "DATE",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "method",
+          "type": "VARCHAR(80)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "reference",
+          "type": "VARCHAR(255)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "request_key",
+          "type": "VARCHAR(80)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "actor_id",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "received_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "actor_id"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        },
+        {
+          "columns": [
+            "case_id"
+          ],
+          "references_table": "travel_cases",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [
+        {
+          "columns": [
+            "case_id",
+            "kind",
+            "reference"
+          ]
+        },
+        {
+          "columns": [
+            "case_id",
+            "request_key"
+          ]
+        }
+      ],
+      "indexes": [
+        {
+          "name": "ix_travel_transactions_case_id",
+          "columns": [
+            "case_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "travel_transactions_case_id_kind_reference_key",
+          "columns": [
+            "case_id",
+            "kind",
+            "reference"
+          ],
+          "unique": true
+        },
+        {
+          "name": "travel_transactions_case_id_request_key_key",
+          "columns": [
+            "case_id",
+            "request_key"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "users": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "full_name",
+          "type": "VARCHAR(150)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "email",
+          "type": "VARCHAR(255)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "password_hash",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "role",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "status",
+          "type": "VARCHAR(20)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "created_by",
+          "type": "INTEGER",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "last_login_at",
+          "type": "TIMESTAMP",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "phone",
+          "type": "VARCHAR(30)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "team",
+          "type": "VARCHAR(120)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "employee_code",
+          "type": "VARCHAR(40)",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "avatar_data",
+          "type": "BYTEA",
+          "nullable": true,
+          "default": null
+        },
+        {
+          "name": "avatar_mime",
+          "type": "VARCHAR(30)",
+          "nullable": true,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "created_by"
+          ],
+          "references_table": "users",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_users_email",
+          "columns": [
+            "email"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    "validation_results": {
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": "present"
+        },
+        {
+          "name": "invoice_id",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "validation_round",
+          "type": "INTEGER",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "rule_code",
+          "type": "VARCHAR(40)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "passed",
+          "type": "BOOLEAN",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "severity",
+          "type": "VARCHAR(15)",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "message",
+          "type": "TEXT",
+          "nullable": false,
+          "default": null
+        },
+        {
+          "name": "checked_at",
+          "type": "TIMESTAMP",
+          "nullable": false,
+          "default": null
+        }
+      ],
+      "primary_key": [
+        "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "invoice_id"
+          ],
+          "references_table": "invoices",
+          "references_columns": [
+            "id"
+          ]
+        }
+      ],
+      "unique_constraints": [],
+      "indexes": [
+        {
+          "name": "ix_validation_results_invoice_id",
+          "columns": [
+            "invoice_id"
+          ],
+          "unique": false
+        }
+      ]
+    }
+  },
+  "sharing_note": "Contains schema metadata only. Review for internal naming before sharing."
+}
